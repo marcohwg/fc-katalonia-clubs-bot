@@ -1,287 +1,225 @@
-"""Spielstatistiken von EA (Pro Clubs) automatisch in Discord posten.
+"""/statistik – Saison- und Spielerstatistiken von FC Katalonia.
 
-So funktioniert's:
-- Alle paar Minuten fragt der Bot bei EA nach den letzten Spielen von FC Katalonia
-  (Liga, Playoffs, Freundschaftsspiele).
-- Jedes neue Spiel wird als Spielbericht in den Statistik-Channel gepostet.
-- Der Channel ist gleichzeitig der "Speicher": Render löscht lokale Dateien bei jedem
-  Neustart, deshalb liest der Bot die Saisonwerte aus seinen eigenen Spielberichten.
-  -> Spielberichte im Channel NICHT löschen, sonst fehlen sie in der Statistik.
-- Befehl: !statistik [liga|playoffs|freundschaft]  -> Torjäger, Vorlagen, Noten
+Die Spieldaten holt das Skript auf Marcos PC von EA (siehe Ordner pc/), weil EA
+Server wie Render blockt. Das Skript postet jedes Spiel als JSON-Datei in den
+versteckten Channel #statistik-daten. Dieser Bot liest daraus und rechnet.
+-> Nachrichten in #statistik-daten NICHT löschen, sonst fehlen die Spiele.
 
-EA hat keine offizielle Schnittstelle. Fällt sie aus, wartet der Bot einfach und
-versucht es beim nächsten Durchlauf wieder.
+Befehle (Antwort sieht nur, wer fragt):
+  /statistik                          Saison-Bestenliste
+  /statistik art:Liga                 nur Ligaspiele
+  /statistik spieler:DaIMiIR          Werte eines Spielers
 """
 
-import re
-from datetime import datetime
+import json
+from typing import Optional
 
-import aiohttp
 import discord
-from discord.ext import tasks
+from discord import app_commands
 
-# ==========================================
-#  EINSTELLUNGEN
-# ==========================================
-CLUB_ID = "16175"                       # Fc Katalonia bei EA
-PLATTFORM = "common-gen5"               # PS5 / Xbox Series
-STATISTIK_CHANNEL_ID = 1577113288830099566
-ABFRAGE_MINUTEN = 5
-
-SPIELARTEN = {
-    # EA-Name        (Anzeige,         Emoji, Kurzname für !statistik)
-    "leagueMatch":   ("Liga",          "🏟️", "liga"),
-    "playoffMatch":  ("Playoffs",      "🏆", "playoffs"),
-    "friendlyMatch": ("Freundschaft",  "🤝", "freundschaft"),
-}
-
-POSITIONEN = {"goalkeeper": "TW", "defender": "ABW", "midfielder": "MF", "forward": "ST"}
-
-EA_URL = "https://proclubs.ea.com/api/fc/clubs/matches"
-# EA lässt Anfragen ohne Browser-Kennung oft nicht durch
-EA_HEADER = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-    "Accept": "application/json",
-    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
-    "Referer": "https://www.ea.com/",
-    "Origin": "https://www.ea.com",
-}
-
-FOOTER_MUSTER = re.compile(r"Match-ID (\d+) · (\w+)")
-ZEILEN_MUSTER = re.compile(
-    r"^(?P<mom>👑 )?\*\*(?P<name>.+?)\*\* \((?P<pos>[^)]*)\) — "
-    r"(?P<tore>\d+) ⚽ · (?P<vorlagen>\d+) 🅰️ · Note (?P<note>[\d.]+)$"
-)
+DATEN_CHANNEL_NAME = "statistik-daten"
+ARTEN = {"alle": "Alle Spiele", "leagueMatch": "Liga", "playoffMatch": "Playoffs",
+         "friendlyMatch": "Freundschaft"}
 
 
-# ==========================================
-#  EA ABFRAGEN
-# ==========================================
-
-async def hole_spiele(session: aiohttp.ClientSession, spielart: str) -> list:
-    """Letzte Spiele einer Spielart von EA. Leere Liste, wenn EA nicht antwortet."""
-    params = {"matchType": spielart, "platform": PLATTFORM, "clubIds": CLUB_ID}
-    try:
-        async with session.get(EA_URL, params=params, headers=EA_HEADER,
-                               timeout=aiohttp.ClientTimeout(total=20)) as antwort:
-            if antwort.status != 200:
-                print(f"[Statistik] EA antwortet mit {antwort.status} für {spielart}")
-                return []
-            daten = await antwort.json(content_type=None)
-            return daten if isinstance(daten, list) else []
-    except Exception as fehler:
-        print(f"[Statistik] EA nicht erreichbar ({spielart}): {fehler!r}")
-        return []
-
-
-# ==========================================
-#  SPIELBERICHT (EMBED)
-# ==========================================
-
-def _escape(text: str) -> str:
+def esc(text: str) -> str:
     return discord.utils.escape_markdown(text)
 
 
-def _unescape(text: str) -> str:
-    return re.sub(r"\\(.)", r"\1", text)
-
-
-def spieler_aus_match(match: dict) -> list:
-    """Unsere Spieler eines Spiels, sortiert nach Note (beste zuerst)."""
-    spieler = []
-    for p in (match.get("players", {}).get(CLUB_ID) or {}).values():
-        spieler.append({
-            "name": p.get("playername", "?"),
-            "pos": POSITIONEN.get(p.get("pos", ""), p.get("pos", "?")),
-            "tore": int(p.get("goals", 0) or 0),
-            "vorlagen": int(p.get("assists", 0) or 0),
-            "note": float(p.get("rating", 0) or 0),
-            "mom": str(p.get("mom", "0")) == "1",
-        })
-    spieler.sort(key=lambda s: (s["note"], s["tore"]), reverse=True)
-    return spieler
-
-
-def erstelle_spielbericht(match: dict, spielart: str) -> discord.Embed:
-    clubs = match.get("clubs", {})
-    wir = clubs.get(CLUB_ID, {})
-    gegner_id = next((cid for cid in clubs if cid != CLUB_ID), None)
-    gegner = clubs.get(gegner_id, {}) if gegner_id else {}
-    gegner_name = gegner.get("details", {}).get("name", "Unbekannt")
-
-    tore, gegentore = int(wir.get("goals", 0) or 0), int(gegner.get("goals", 0) or 0)
-    if tore > gegentore:
-        titel, farbe = f"✅ Sieg {tore}:{gegentore} gegen {gegner_name}", discord.Color.green()
-    elif tore < gegentore:
-        titel, farbe = f"❌ Niederlage {tore}:{gegentore} gegen {gegner_name}", discord.Color.red()
-    else:
-        titel, farbe = f"➖ Unentschieden {tore}:{gegentore} gegen {gegner_name}", discord.Color.light_grey()
-
-    anzeige, emoji, _ = SPIELARTEN.get(spielart, (spielart, "⚽", spielart))
-    zeitpunkt = int(match.get("timestamp", 0) or 0)
-    embed = discord.Embed(title=titel, color=farbe,
-                          description=f"{emoji} **{anzeige}** · <t:{zeitpunkt}:f>")
-
-    zeilen = []
-    for s in spieler_aus_match(match):
-        krone = "👑 " if s["mom"] else ""
-        zeilen.append(f"{krone}**{_escape(s['name'])}** ({s['pos']}) — "
-                      f"{s['tore']} ⚽ · {s['vorlagen']} 🅰️ · Note {s['note']:.1f}")
-    embed.add_field(name="Spieler", value="\n".join(zeilen) or "*Keine Daten*", inline=False)
-    embed.set_footer(text=f"Match-ID {match['matchId']} · {spielart}")
-    return embed
-
-
-def lies_spielbericht(embed: discord.Embed):
-    """Gegenstück zu erstelle_spielbericht: (match_id, spielart, spieler) oder None."""
-    if not embed.footer or not embed.footer.text:
-        return None
-    treffer = FOOTER_MUSTER.search(embed.footer.text)
-    if not treffer:
-        return None
-    spieler = []
-    for feld in embed.fields:
-        if feld.name != "Spieler":
-            continue
-        for zeile in (feld.value or "").splitlines():
-            z = ZEILEN_MUSTER.match(zeile.strip())
-            if z:
-                spieler.append({
-                    "name": _unescape(z["name"]),
-                    "tore": int(z["tore"]),
-                    "vorlagen": int(z["vorlagen"]),
-                    "note": float(z["note"]),
-                    "mom": bool(z["mom"]),
-                })
-    return treffer[1], treffer[2], spieler
+def quote(teil: int, ganz: int) -> str:
+    return f"{teil / ganz * 100:.0f} %" if ganz else "–"
 
 
 # ==========================================
-#  SAISONSTATISTIK
+#  DATEN AUS #statistik-daten
 # ==========================================
 
-def berechne_tabelle(berichte: list) -> dict:
-    """berichte: Liste von (match_id, spielart, spieler). Ergebnis je Spielername."""
-    tabelle = {}
-    for _, _, spieler in berichte:
-        for s in spieler:
-            t = tabelle.setdefault(s["name"], {"spiele": 0, "tore": 0, "vorlagen": 0,
-                                               "notensumme": 0.0, "mom": 0})
-            t["spiele"] += 1
-            t["tore"] += s["tore"]
-            t["vorlagen"] += s["vorlagen"]
-            t["notensumme"] += s["note"]
-            t["mom"] += 1 if s["mom"] else 0
-    return tabelle
+class SpielSpeicher:
+    """Liest die JSON-Dateien aus #statistik-daten und merkt sie sich im Speicher."""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self.spiele = {}            # matchId -> Spiel
+        self.gelesen_bis = None     # letzte gelesene Nachricht
+
+    def channel(self, guild: Optional[discord.Guild]):
+        gilden = [guild] if guild else self.bot.guilds
+        for g in gilden:
+            ch = discord.utils.get(g.text_channels, name=DATEN_CHANNEL_NAME)
+            if ch:
+                return ch
+        return None
+
+    async def aktualisieren(self, guild):
+        ch = self.channel(guild)
+        if ch is None:
+            raise RuntimeError(f"Channel #{DATEN_CHANNEL_NAME} nicht gefunden")
+        async for nachricht in ch.history(limit=None, after=self.gelesen_bis, oldest_first=True):
+            for anhang in nachricht.attachments:
+                if anhang.filename.startswith("match_") and anhang.filename.endswith(".json"):
+                    try:
+                        spiel = json.loads(await anhang.read())
+                        self.spiele[str(spiel["matchId"])] = spiel
+                    except Exception as fehler:
+                        print(f"[Statistik] Datei {anhang.filename} unlesbar: {fehler!r}")
+            self.gelesen_bis = nachricht
+        return list(self.spiele.values())
 
 
-def erstelle_statistik_embed(berichte: list, titel_zusatz: str) -> discord.Embed:
-    tabelle = berechne_tabelle(berichte)
-    embed = discord.Embed(title=f"📊 FC Katalonia Statistik – {titel_zusatz}",
-                          description=f"Ausgewertet: **{len(berichte)} Spiele**",
-                          color=discord.Color.gold())
-    if not tabelle:
-        embed.description = "Noch keine Spiele gespeichert."
+# ==========================================
+#  AUSWERTUNG
+# ==========================================
+
+def spielerwerte(spiele: list) -> dict:
+    werte = {}
+    for m in spiele:
+        for p in m["spieler"]:
+            w = werte.setdefault(p["name"], {
+                "spiele": 0, "S": 0, "U": 0, "N": 0, "tore": 0, "vorlagen": 0, "noten": 0.0,
+                "mom": 0, "schuesse": 0, "pv": 0, "pa": 0, "zv": 0, "zg": 0, "paraden": 0,
+                "weisse_westen": 0, "rot": 0, "pos": {}})
+            w["spiele"] += 1
+            w[m["ergebnis"]] += 1
+            w["tore"] += p["tore"]
+            w["vorlagen"] += p["vorlagen"]
+            w["noten"] += p["note"]
+            w["mom"] += 1 if p["mom"] else 0
+            w["schuesse"] += p["schuesse"]
+            w["pv"] += p["paesse_versucht"]
+            w["pa"] += p["paesse_angekommen"]
+            w["zv"] += p["zk_versucht"]
+            w["zg"] += p["zk_gewonnen"]
+            w["paraden"] += p["paraden"]
+            w["rot"] += p["rot"]
+            w["pos"][p["pos"]] = w["pos"].get(p["pos"], 0) + 1
+            if m["gegentore"] == 0 and p["pos"] in ("TW", "ABW"):
+                w["weisse_westen"] += 1
+    return werte
+
+
+def bestenliste(spiele: list, titel: str) -> discord.Embed:
+    werte = spielerwerte(spiele)
+    s = sum(m["ergebnis"] == "S" for m in spiele)
+    u = sum(m["ergebnis"] == "U" for m in spiele)
+    n = sum(m["ergebnis"] == "N" for m in spiele)
+    embed = discord.Embed(
+        title=f"📊 FC Katalonia – {titel}", color=discord.Color.gold(),
+        description=(f"**{len(spiele)} Spiele**: {s} S · {u} U · {n} N · Tore "
+                     f"{sum(m['tore'] for m in spiele)}:{sum(m['gegentore'] for m in spiele)}"
+                     if spiele else "Noch keine Spiele gespeichert."))
+    if not werte:
         return embed
 
-    def liste(wert, format_wert, filter_=lambda t: True, anzahl=10):
-        eintraege = [(n, t) for n, t in tabelle.items() if filter_(t) and wert(t) > 0]
-        eintraege.sort(key=lambda e: wert(e[1]), reverse=True)
-        zeilen = [f"{i}. **{_escape(n)}** – {format_wert(t)}"
-                  for i, (n, t) in enumerate(eintraege[:anzahl], start=1)]
-        return "\n".join(zeilen) or "*–*"
+    def liste(wert, text, filter_=lambda w: True, anzahl=10):
+        eintraege = sorted(((name, w) for name, w in werte.items() if filter_(w) and wert(w) > 0),
+                           key=lambda e: wert(e[1]), reverse=True)[:anzahl]
+        return "\n".join(f"{i}. **{esc(name)}** – {text(w)}"
+                         for i, (name, w) in enumerate(eintraege, 1)) or "*–*"
 
-    embed.add_field(name="⚽ Torjäger", inline=False, value=liste(
-        lambda t: t["tore"], lambda t: f"{t['tore']} {'Tor' if t['tore'] == 1 else 'Tore'} ({t['spiele']} Sp.)"))
-    embed.add_field(name="🅰️ Vorlagen", inline=False, value=liste(
-        lambda t: t["vorlagen"], lambda t: f"{t['vorlagen']} {'Vorlage' if t['vorlagen'] == 1 else 'Vorlagen'}"))
-    embed.add_field(name="⭐ Beste Durchschnittsnote (ab 3 Spielen)", inline=False, value=liste(
-        lambda t: t["notensumme"] / t["spiele"],
-        lambda t: f"Ø {t['notensumme'] / t['spiele']:.2f} ({t['spiele']} Sp.)",
-        filter_=lambda t: t["spiele"] >= 3))
-    embed.add_field(name="👑 Spieler des Spiels", inline=False, value=liste(
-        lambda t: t["mom"], lambda t: f"{t['mom']}×", anzahl=5))
+    def plural(z, ein, mehr):
+        return f"{z} {ein if z == 1 else mehr}"
+
+    embed.add_field(name="⚽ Torjäger", inline=True, value=liste(
+        lambda w: w["tore"], lambda w: plural(w["tore"], "Tor", "Tore")))
+    embed.add_field(name="🅰️ Vorlagen", inline=True, value=liste(
+        lambda w: w["vorlagen"], lambda w: plural(w["vorlagen"], "Vorlage", "Vorlagen")))
+    embed.add_field(name="​", value="​", inline=False)
+    embed.add_field(name="🔥 Scorer (Tore + Vorlagen)", inline=True, value=liste(
+        lambda w: w["tore"] + w["vorlagen"],
+        lambda w: f"{w['tore'] + w['vorlagen']} ({w['tore']}+{w['vorlagen']})"))
+    embed.add_field(name="⭐ Ø Note (ab 3 Spielen)", inline=True, value=liste(
+        lambda w: w["noten"] / w["spiele"], lambda w: f"{w['noten'] / w['spiele']:.2f}",
+        filter_=lambda w: w["spiele"] >= 3))
+    embed.add_field(name="​", value="​", inline=False)
+    embed.add_field(name="👑 Spieler des Spiels", inline=True, value=liste(
+        lambda w: w["mom"], lambda w: f"{w['mom']}×", anzahl=5))
+    embed.add_field(name="🧱 Weiße Westen (TW/ABW)", inline=True, value=liste(
+        lambda w: w["weisse_westen"], lambda w: f"{w['weisse_westen']}×", anzahl=5))
+    embed.set_footer(text="Einzelner Spieler: /statistik spieler:Name")
+    return embed
+
+
+def spielerkarte(name: str, w: dict, titel: str) -> discord.Embed:
+    hauptpos = max(w["pos"], key=w["pos"].get)
+    embed = discord.Embed(title=f"👤 {name} ({hauptpos})", color=discord.Color.blue(),
+                          description=f"{titel} · **{w['spiele']} Spiele**: "
+                                      f"{w['S']} S · {w['U']} U · {w['N']} N")
+    embed.add_field(name="⚽ Tore", value=str(w["tore"]))
+    embed.add_field(name="🅰️ Vorlagen", value=str(w["vorlagen"]))
+    embed.add_field(name="⭐ Ø Note", value=f"{w['noten'] / w['spiele']:.2f}")
+    embed.add_field(name="👑 Spieler des Spiels", value=f"{w['mom']}×")
+    embed.add_field(name="🎯 Schussquote", value=f"{quote(w['tore'], w['schuesse'])} ({w['tore']}/{w['schuesse']})")
+    embed.add_field(name="📨 Passquote", value=f"{quote(w['pa'], w['pv'])} ({w['pa']}/{w['pv']})")
+    embed.add_field(name="🛡️ Zweikampfquote", value=f"{quote(w['zg'], w['zv'])} ({w['zg']}/{w['zv']})")
+    if w["pos"].get("TW"):
+        embed.add_field(name="🧤 Paraden", value=str(w["paraden"]))
+    if w["pos"].get("TW") or w["pos"].get("ABW"):
+        embed.add_field(name="🧱 Weiße Westen", value=f"{w['weisse_westen']}×")
+    embed.add_field(name="🟥 Rote Karten", value=str(w["rot"]))
     return embed
 
 
 # ==========================================
-#  EINBINDEN IN DEN BOT
+#  EINBINDEN
 # ==========================================
-
-async def lies_channel(channel) -> dict:
-    """Alle bisherigen Spielberichte aus dem Channel: {match_id: (match_id, spielart, spieler)}."""
-    berichte = {}
-    async for nachricht in channel.history(limit=None):
-        if nachricht.author.id != channel.guild.me.id:
-            continue
-        for embed in nachricht.embeds:
-            bericht = lies_spielbericht(embed)
-            if bericht:
-                berichte[bericht[0]] = bericht
-    return berichte
-
 
 def richte_statistik_ein(bot):
     """Aus bot.py aufrufen, bevor bot.run(...) kommt."""
+    speicher = SpielSpeicher(bot)
 
-    @tasks.loop(minutes=ABFRAGE_MINUTEN)
-    async def neue_spiele_pruefen():
-        channel = bot.get_channel(STATISTIK_CHANNEL_ID)
-        if channel is None:
-            print(f"[Statistik] Channel {STATISTIK_CHANNEL_ID} nicht gefunden")
+    async def spieler_vorschlaege(interaction: discord.Interaction, eingabe: str):
+        namen = {p["name"] for m in speicher.spiele.values() for p in m["spieler"]}
+        if not namen:
+            try:
+                namen = {p["name"] for m in await speicher.aktualisieren(interaction.guild)
+                         for p in m["spieler"]}
+            except Exception:
+                namen = set()
+        treffer = sorted(n for n in namen if eingabe.lower() in n.lower())
+        return [app_commands.Choice(name=n, value=n) for n in treffer[:25]]
+
+    @bot.tree.command(name="statistik", description="FC Katalonia Statistiken (nur du siehst die Antwort)")
+    @app_commands.describe(spieler="Werte eines einzelnen Spielers", art="Nur eine Spielart auswerten")
+    @app_commands.choices(art=[app_commands.Choice(name=v, value=k) for k, v in ARTEN.items()])
+    @app_commands.autocomplete(spieler=spieler_vorschlaege)
+    async def statistik(interaction: discord.Interaction, spieler: Optional[str] = None,
+                        art: Optional[app_commands.Choice[str]] = None):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            spiele = await speicher.aktualisieren(interaction.guild)
+        except Exception as fehler:
+            await interaction.followup.send(f"❌ {fehler}", ephemeral=True)
             return
-        # Bereits gepostete Spiele aus den letzten Nachrichten (schützt auch vor Doppelposts)
-        bekannt = set()
-        async for nachricht in channel.history(limit=200):
-            for embed in nachricht.embeds:
-                if embed.footer and embed.footer.text:
-                    t = FOOTER_MUSTER.search(embed.footer.text)
-                    if t:
-                        bekannt.add(t[1])
+        art_wert = art.value if art else "alle"
+        if art_wert != "alle":
+            spiele = [m for m in spiele if m["art"] == art_wert]
+        titel = ARTEN[art_wert]
 
-        neue = []
-        async with aiohttp.ClientSession() as session:
-            for spielart in SPIELARTEN:
-                for match in await hole_spiele(session, spielart):
-                    if str(match.get("matchId")) not in bekannt:
-                        neue.append((int(match.get("timestamp", 0) or 0), spielart, match))
-                        bekannt.add(str(match.get("matchId")))
+        if spieler:
+            werte = spielerwerte(spiele)
+            name = next((n for n in werte if n.lower() == spieler.lower()), None)
+            if name is None:
+                await interaction.followup.send(
+                    f"❌ Keine Spiele von **{esc(spieler)}** gefunden ({titel}). "
+                    "Achtung: Es zählt der EA-/PSN-Name.", ephemeral=True)
+                return
+            await interaction.followup.send(embed=spielerkarte(name, werte[name], titel), ephemeral=True)
+        else:
+            await interaction.followup.send(embed=bestenliste(spiele, titel), ephemeral=True)
 
-        for _, spielart, match in sorted(neue, key=lambda n: n[0]):  # ältestes zuerst
-            await channel.send(embed=erstelle_spielbericht(match, spielart))
-        if neue:
-            print(f"[Statistik] {len(neue)} neue Spiele gepostet")
-
-    @neue_spiele_pruefen.before_loop
-    async def warten_bis_bereit():
-        await bot.wait_until_ready()
-
-    @neue_spiele_pruefen.error
-    async def fehler_im_durchlauf(fehler):
-        print(f"[Statistik] Fehler: {fehler!r}")
+    gesynct = False
 
     @bot.listen("on_ready")
-    async def statistik_starten():
-        if not neue_spiele_pruefen.is_running():
-            neue_spiele_pruefen.start()
-
-    @bot.command(name="statistik")
-    async def statistik(ctx, art: str = "alle"):
-        """!statistik [liga|playoffs|freundschaft]"""
-        art = art.lower()
-        kurz_zu_ea = {kurz: ea for ea, (_, _, kurz) in SPIELARTEN.items()}
-        if art != "alle" and art not in kurz_zu_ea:
-            await ctx.send("❌ Benutze `!statistik`, `!statistik liga`, "
-                           "`!statistik playoffs` oder `!statistik freundschaft`.")
+    async def befehle_anmelden():
+        nonlocal gesynct
+        if gesynct:
             return
-        channel = bot.get_channel(STATISTIK_CHANNEL_ID)
-        if channel is None:
-            await ctx.send("❌ Statistik-Channel nicht gefunden.")
-            return
-        async with ctx.typing():
-            berichte = list((await lies_channel(channel)).values())
-            if art != "alle":
-                berichte = [b for b in berichte if b[1] == kurz_zu_ea[art]]
-            titel = "Alle Spiele" if art == "alle" else SPIELARTEN[kurz_zu_ea[art]][0]
-            await ctx.send(embed=erstelle_statistik_embed(berichte, titel))
+        gesynct = True
+        # Pro Server anmelden: dann ist /statistik sofort da (global dauert es teils länger)
+        for guild in bot.guilds:
+            try:
+                bot.tree.copy_global_to(guild=guild)
+                await bot.tree.sync(guild=guild)
+                print(f"[Statistik] /statistik angemeldet auf {guild.name}")
+            except Exception as fehler:
+                print(f"[Statistik] Anmelden auf {guild.name} fehlgeschlagen: {fehler!r}")
