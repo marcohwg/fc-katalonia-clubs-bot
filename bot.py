@@ -5,6 +5,7 @@ from discord.ext import commands
 import random
 import re
 from aufstellung_bild import erstelle_bild
+from ea_statistik import richte_statistik_ein
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -438,6 +439,9 @@ async def aufstellung(ctx):
     if not ctx.guild.chunked:
         await ctx.guild.chunk()
     await ctx.send(f"{ctx.author.mention} Welche Aufstellung spielen wir?", view=view, delete_after=300)
+
+# SYSTEM 4: SPIELSTATISTIKEN VON EA (siehe ea_statistik.py)
+richte_statistik_ein(bot)
 
 # ZIEHT DAS TOKEN SICHER AUS DEN RENDER-ENVIRONMENT-EINSTELLUNGEN
 TOKEN = os.getenv("DISCORD_TOKEN")
