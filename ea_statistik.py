@@ -45,9 +45,10 @@ class SpielSpeicher:
     def channel(self, guild: Optional[discord.Guild]):
         gilden = [guild] if guild else self.bot.guilds
         for g in gilden:
-            ch = discord.utils.get(g.text_channels, name=DATEN_CHANNEL_NAME)
-            if ch:
-                return ch
+            # Name darf Emojis/Zeichen drumherum haben, z. B. "|🌍|statistik-daten"
+            for ch in g.text_channels:
+                if DATEN_CHANNEL_NAME in ch.name.lower():
+                    return ch
         return None
 
     async def aktualisieren(self, guild):
