@@ -1,4 +1,4 @@
-"""/statistik – Saison- und Spielerstatistiken von FC Katalonia.
+"""/statistik – Saison- und Spielerstatistiken von FC Katalonia und FC Katalonia 2.
 
 Die Spieldaten holt das Skript auf Marcos PC von EA (siehe Ordner pc/), weil EA
 Server wie Render blockt. Das Skript postet jedes Spiel als JSON-Datei in den
@@ -9,6 +9,8 @@ Befehle (Antwort sieht nur, wer fragt):
   /statistik                          Saison-Bestenliste
   /statistik art:Liga                 nur Ligaspiele
   /statistik spieler:DaIMiIR          Werte eines Spielers
+  /statistik team:FC Katalonia 2      anderes Team (sonst automatisch nach Channel)
+Team 2: Daten in #statistik-daten-2, Befehl im Channel "statistik-2" zeigt automatisch Team 2.
 """
 
 import json
@@ -17,7 +19,12 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-DATEN_CHANNEL_NAME = "statistik-daten"
+# Pro Team ein Daten-Channel. Team 2 wird erkannt, wenn /statistik in einem Channel benutzt
+# wird, dessen Name auf "2" endet (z. B. "|🌍|statistik-2"), oder über die Option team.
+TEAMS = {
+    "1": {"name": "FC Katalonia", "daten_channel": "statistik-daten"},
+    "2": {"name": "FC Katalonia 2", "daten_channel": "statistik-daten-2"},
+}
 ARTEN = {"alle": "Alle Spiele", "leagueMatch": "Liga", "playoffMatch": "Playoffs",
          "friendlyMatch": "Freundschaft"}
 
@@ -37,24 +44,26 @@ def quote(teil: int, ganz: int) -> str:
 class SpielSpeicher:
     """Liest die JSON-Dateien aus #statistik-daten und merkt sie sich im Speicher."""
 
-    def __init__(self, bot):
+    def __init__(self, bot, daten_channel):
         self.bot = bot
+        self.daten_channel = daten_channel
         self.spiele = {}            # matchId -> Spiel
         self.gelesen_bis = None     # letzte gelesene Nachricht
 
     def channel(self, guild: Optional[discord.Guild]):
         gilden = [guild] if guild else self.bot.guilds
         for g in gilden:
-            # Name darf Emojis/Zeichen drumherum haben, z. B. "|🌍|statistik-daten"
+            # Name darf Emojis/Zeichen davor haben, z. B. "|🌍|statistik-daten".
+            # endswith, damit "statistik-daten" nicht auch "statistik-daten-2" trifft.
             for ch in g.text_channels:
-                if DATEN_CHANNEL_NAME in ch.name.lower():
+                if ch.name.lower().endswith(self.daten_channel):
                     return ch
         return None
 
     async def aktualisieren(self, guild):
         ch = self.channel(guild)
         if ch is None:
-            raise RuntimeError(f"Channel #{DATEN_CHANNEL_NAME} nicht gefunden")
+            raise RuntimeError(f"Channel #{self.daten_channel} nicht gefunden")
         async for nachricht in ch.history(limit=None, after=self.gelesen_bis, oldest_first=True):
             for anhang in nachricht.attachments:
                 if anhang.filename.startswith("match_") and anhang.filename.endswith(".json"):
@@ -98,13 +107,13 @@ def spielerwerte(spiele: list) -> dict:
     return werte
 
 
-def bestenliste(spiele: list, titel: str) -> discord.Embed:
+def bestenliste(spiele: list, titel: str, team: str = "FC Katalonia") -> discord.Embed:
     werte = spielerwerte(spiele)
     s = sum(m["ergebnis"] == "S" for m in spiele)
     u = sum(m["ergebnis"] == "U" for m in spiele)
     n = sum(m["ergebnis"] == "N" for m in spiele)
     embed = discord.Embed(
-        title=f"📊 FC Katalonia – {titel}", color=discord.Color.gold(),
+        title=f"📊 {team} – {titel}", color=discord.Color.gold(),
         description=(f"**{len(spiele)} Spiele**: {s} S · {u} U · {n} N · Tore "
                      f"{sum(m['tore'] for m in spiele)}:{sum(m['gegentore'] for m in spiele)}"
                      if spiele else "Noch keine Spiele gespeichert."))
@@ -140,10 +149,10 @@ def bestenliste(spiele: list, titel: str) -> discord.Embed:
     return embed
 
 
-def spielerkarte(name: str, w: dict, titel: str) -> discord.Embed:
+def spielerkarte(name: str, w: dict, titel: str, team: str = "FC Katalonia") -> discord.Embed:
     hauptpos = max(w["pos"], key=w["pos"].get)
     embed = discord.Embed(title=f"👤 {name} ({hauptpos})", color=discord.Color.blue(),
-                          description=f"{titel} · **{w['spiele']} Spiele**: "
+                          description=f"{team} · {titel} · **{w['spiele']} Spiele**: "
                                       f"{w['S']} S · {w['U']} U · {w['N']} N")
     embed.add_field(name="⚽ Tore", value=str(w["tore"]))
     embed.add_field(name="🅰️ Vorlagen", value=str(w["vorlagen"]))
@@ -166,13 +175,21 @@ def spielerkarte(name: str, w: dict, titel: str) -> discord.Embed:
 
 def richte_statistik_ein(bot):
     """Aus bot.py aufrufen, bevor bot.run(...) kommt."""
-    speicher = SpielSpeicher(bot)
+    speicher = {nr: SpielSpeicher(bot, t["daten_channel"]) for nr, t in TEAMS.items()}
+
+    def team_von(interaction: discord.Interaction, team_wahl: Optional[str]) -> str:
+        if team_wahl in TEAMS:
+            return team_wahl
+        name = getattr(interaction.channel, "name", "") or ""
+        return "2" if name.lower().rstrip().endswith("2") else "1"
 
     async def spieler_vorschlaege(interaction: discord.Interaction, eingabe: str):
-        namen = {p["name"] for m in speicher.spiele.values() for p in m["spieler"]}
+        wahl = getattr(interaction.namespace, "team", None)
+        speicher_team = speicher[team_von(interaction, wahl)]
+        namen = {p["name"] for m in speicher_team.spiele.values() for p in m["spieler"]}
         if not namen:
             try:
-                namen = {p["name"] for m in await speicher.aktualisieren(interaction.guild)
+                namen = {p["name"] for m in await speicher_team.aktualisieren(interaction.guild)
                          for p in m["spieler"]}
             except Exception:
                 namen = set()
@@ -180,14 +197,19 @@ def richte_statistik_ein(bot):
         return [app_commands.Choice(name=n, value=n) for n in treffer[:25]]
 
     @bot.tree.command(name="statistik", description="FC Katalonia Statistiken (nur du siehst die Antwort)")
-    @app_commands.describe(spieler="Werte eines einzelnen Spielers", art="Nur eine Spielart auswerten")
-    @app_commands.choices(art=[app_commands.Choice(name=v, value=k) for k, v in ARTEN.items()])
+    @app_commands.describe(spieler="Werte eines einzelnen Spielers", art="Nur eine Spielart auswerten",
+                           team="Welches Team (sonst nach Channel: statistik-2 = Katalonia 2)")
+    @app_commands.choices(art=[app_commands.Choice(name=v, value=k) for k, v in ARTEN.items()],
+                          team=[app_commands.Choice(name=t["name"], value=nr) for nr, t in TEAMS.items()])
     @app_commands.autocomplete(spieler=spieler_vorschlaege)
     async def statistik(interaction: discord.Interaction, spieler: Optional[str] = None,
-                        art: Optional[app_commands.Choice[str]] = None):
+                        art: Optional[app_commands.Choice[str]] = None,
+                        team: Optional[app_commands.Choice[str]] = None):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        nr = team_von(interaction, team.value if team else None)
+        teamname = TEAMS[nr]["name"]
         try:
-            spiele = await speicher.aktualisieren(interaction.guild)
+            spiele = await speicher[nr].aktualisieren(interaction.guild)
         except Exception as fehler:
             await interaction.followup.send(f"❌ {fehler}", ephemeral=True)
             return
@@ -201,12 +223,12 @@ def richte_statistik_ein(bot):
             name = next((n for n in werte if n.lower() == spieler.lower()), None)
             if name is None:
                 await interaction.followup.send(
-                    f"❌ Keine Spiele von **{esc(spieler)}** gefunden ({titel}). "
+                    f"❌ Keine Spiele von **{esc(spieler)}** bei {teamname} gefunden ({titel}). "
                     "Achtung: Es zählt der EA-/PSN-Name.", ephemeral=True)
                 return
-            await interaction.followup.send(embed=spielerkarte(name, werte[name], titel), ephemeral=True)
+            await interaction.followup.send(embed=spielerkarte(name, werte[name], titel, teamname), ephemeral=True)
         else:
-            await interaction.followup.send(embed=bestenliste(spiele, titel), ephemeral=True)
+            await interaction.followup.send(embed=bestenliste(spiele, titel, teamname), ephemeral=True)
 
     gesynct = False
 

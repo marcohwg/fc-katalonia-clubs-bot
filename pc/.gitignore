@@ -1,0 +1,6 @@
+config.json
+zustand.json
+zustand.tmp
+statistik.log
+__pycache__/
+vorschau_*.png
