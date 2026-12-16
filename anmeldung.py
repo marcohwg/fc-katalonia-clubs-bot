@@ -7,7 +7,7 @@ Ablauf:
      nach der die Mitgliederliste gruppiert ist.
   4. Nebenpositionen wählen (beliebig viele) -> Rollen "TW (Neben)" usw. ohne Farbe/Gruppe.
   5. Bot vergibt die Rollen + "Member", nimmt "Nicht Verifiziert" weg
-     und postet die Angaben in den Manager-Channel (#neue-mitglieder).
+     und postet die Angaben in den Manager-Channel (#verwaltung).
 
 /positionen: Haupt- und Nebenpositionen später ändern (für alle Mitglieder).
 """
@@ -30,7 +30,7 @@ POSITIONEN = [  # Kürzel, Beschreibung, Emoji (wie bei den Rollen)
     ("RF", "Rechter Flügel", "🌪️"),
     ("ST", "Stürmer", "🎯"),
 ]
-MANAGER_CHANNEL = "neue-mitglieder"
+MANAGER_CHANNEL = "verwaltung"   # Channelname darf Emojis davor haben
 
 
 def neben_name(kuerzel):
