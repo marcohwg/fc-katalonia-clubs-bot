@@ -216,6 +216,68 @@ class InternmatchView(discord.ui.View):
 
 
 # ==========================================
+#  MANAGER: TEILNEHMER AUS EINER LISTE ENTFERNEN
+#  Rechtsklick auf die !termin/!internmatch-Nachricht -> Apps -> "Teilnehmer entfernen"
+# ==========================================
+
+def ist_manager(member):
+    rechte = getattr(member, "guild_permissions", None)
+    if rechte and (rechte.manage_messages or rechte.administrator):
+        return True
+    return any("manager" in r.name.lower() for r in getattr(member, "roles", []))
+
+
+def embed_bauer_fuer(nachricht):
+    titel = nachricht.embeds[0].title if nachricht.embeds else ""
+    if titel and "Matchday" in titel:
+        return termin_embed_aus
+    if titel and "Internmatch" in titel:
+        return internmatch_embed_aus
+    return None
+
+
+class EntfernenSelect(discord.ui.Select):
+    def __init__(self, nachricht, teilnehmer, guild):
+        optionen = []
+        for i, t in enumerate(teilnehmer):
+            if t["id"]:
+                m = guild.get_member(t["id"]) if guild else None
+                name = m.display_name if m else f"Hat den Server verlassen ({t['id']})"
+            else:
+                name = t["name"]
+            optionen.append(discord.SelectOption(label=f"{i + 1}. {name}"[:100], description=t["pos"][:100], value=str(i)))
+        super().__init__(placeholder="Wen entfernen?", min_values=1, max_values=len(optionen), options=optionen)
+        self.nachricht = nachricht
+        self.teilnehmer = teilnehmer
+
+    async def callback(self, interaction: discord.Interaction):
+        nachricht = await self.nachricht.channel.fetch_message(self.nachricht.id)
+        bauer = embed_bauer_fuer(nachricht)
+        alt = lies_teilnehmer(nachricht)  # frisch geladen, falls sich inzwischen jemand eingetragen hat
+        weg = [self.teilnehmer[int(v)] for v in self.values]
+        rest = [t for t in alt if t not in weg]
+        await nachricht.edit(embed=bauer(nachricht, rest))
+        await interaction.response.edit_message(content=f"✅ {len(alt) - len(rest)} Eintrag/Einträge entfernt.", view=None)
+
+
+@bot.tree.context_menu(name="Teilnehmer entfernen")
+async def teilnehmer_entfernen(interaction: discord.Interaction, nachricht: discord.Message):
+    if not ist_manager(interaction.user):
+        await interaction.response.send_message("❌ Das dürfen nur Manager.", ephemeral=True)
+        return
+    if nachricht.author.id != bot.user.id or embed_bauer_fuer(nachricht) is None:
+        await interaction.response.send_message("❌ Das geht nur bei !termin- und !internmatch-Nachrichten.", ephemeral=True)
+        return
+    teilnehmer = lies_teilnehmer(nachricht)
+    if not teilnehmer:
+        await interaction.response.send_message("Da ist noch niemand eingetragen.", ephemeral=True)
+        return
+    view = discord.ui.View(timeout=300)
+    view.add_item(EntfernenSelect(nachricht, teilnehmer[:25], interaction.guild))
+    await interaction.response.send_message("Wen willst du aus der Liste entfernen?", view=view, ephemeral=True)
+
+
+# ==========================================
 #  SYSTEM 3: AUFSTELLUNG (!aufstellung)
 # ==========================================
 
