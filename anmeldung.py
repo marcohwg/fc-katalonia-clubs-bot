@@ -335,6 +335,32 @@ def richte_anmeldung_ein(bot):
             except discord.HTTPException:
                 print("[Anmeldung] " + " | ".join(hinweise))
 
+    @bot.command(name="aufraeumen")
+    @commands_has_manage_guild()
+    async def aufraeumen(ctx):
+        """Nimmt "Nicht Verifiziert" bei allen weg, die schon Member sind."""
+        guild = ctx.guild
+        alt, mitglied = unverifiziert_rolle(guild), member_rolle(guild)
+        if alt is None or mitglied is None:
+            await ctx.send("❌ Rolle „Nicht Verifiziert“ oder „Member“ nicht gefunden.")
+            return
+        if not guild.chunked:
+            await guild.chunk()
+        betroffen = [m for m in alt.members if mitglied in m.roles]
+        status = await ctx.send(f"⏳ Entferne „{alt.name}“ bei {len(betroffen)} Mitgliedern …")
+        fehler = 0
+        for i, m in enumerate(betroffen, 1):
+            try:
+                await m.remove_roles(alt, reason=f"!aufraeumen von {ctx.author}")
+            except discord.HTTPException:
+                fehler += 1
+            if i % 25 == 0:
+                await status.edit(content=f"⏳ {i}/{len(betroffen)} erledigt …")
+        uebrig = len([m for m in alt.members if mitglied not in m.roles])
+        await status.edit(content=f"✅ Fertig: „{alt.name}“ bei {len(betroffen) - fehler} Mitgliedern entfernt"
+                                  + (f", {fehler} Fehler" if fehler else "")
+                                  + f". {uebrig} noch nicht angemeldete behalten die Rolle.")
+
     @bot.tree.command(name="positionen", description="Haupt- und Nebenpositionen ändern")
     async def positionen(interaction: discord.Interaction):
         view = PositionsWahl(interaction.user.id)
