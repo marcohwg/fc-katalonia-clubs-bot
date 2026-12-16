@@ -9,9 +9,13 @@ Ablauf:
   5. Bot vergibt die Rollen + "Member", nimmt "Nicht Verifiziert" weg
      und postet die Angaben in den Manager-Channel (#verwaltung).
 
+Neue werden beim Join in #verifizieren angepingt (Knopf direkt in der Nachricht) und bekommen
+eine DM mit Link dorthin. Der Ping wird nach der Anmeldung (spätestens nach 24 h) gelöscht.
+
 /positionen: Haupt- und Nebenpositionen später ändern (für alle Mitglieder).
 """
 
+import asyncio
 import re
 from datetime import datetime, timezone
 
@@ -30,6 +34,7 @@ POSITIONEN = [  # Kürzel, Beschreibung, Emoji (wie bei den Rollen)
     ("RF", "Rechter Flügel", "🌪️"),
     ("ST", "Stürmer", "🎯"),
 ]
+ANMELDE_CHANNEL = "verifizieren"   # hier steht der Knopf, hier wird gepingt
 MANAGER_CHANNEL = "verwaltung"   # Channelname darf Emojis davor haben
 
 
@@ -67,6 +72,67 @@ def member_rolle(guild):
 
 def unverifiziert_rolle(guild):
     return rolle_endet_auf(guild, "nicht verifiziert")
+
+
+def anmelde_channel(guild):
+    for ch in guild.text_channels:
+        if ch.name.lower().endswith(ANMELDE_CHANNEL):
+            return ch
+    return None
+
+
+# Begrüßungs-Pings, die nach der Anmeldung wieder gelöscht werden: member_id -> Nachricht
+BEGRUESSUNGEN = {}
+
+
+async def begruessung_loeschen(member_id):
+    nachricht = BEGRUESSUNGEN.pop(member_id, None)
+    if nachricht:
+        try:
+            await nachricht.delete()
+        except discord.HTTPException:
+            pass
+
+
+async def neues_mitglied_begruessen(member):
+    """Pingt Neue im Anmelde-Channel (mit Knopf) und schickt eine DM mit Link dorthin."""
+    if member.bot:
+        return
+    ch = anmelde_channel(member.guild)
+    if ch is None:
+        print(f"[Anmeldung] Channel #{ANMELDE_CHANNEL} nicht gefunden")
+        return
+    # Ein anderer Bot vergibt "Nicht Verifiziert" erst kurz nach dem Join. Erst pingen, wenn der
+    # Neue den Channel sehen kann - sonst kommt der Ping bei ihm nicht an.
+    for _ in range(12):
+        await asyncio.sleep(5)
+        member = member.guild.get_member(member.id) or member
+        rolle = member_rolle(member.guild)
+        if rolle and rolle in member.roles:
+            return  # schon angemeldet
+        if ch.permissions_for(member).view_channel:
+            break
+    try:
+        nachricht = await ch.send(
+            f"👋 {member.mention} **Willkommen bei FC Katalonia!** Klick auf **Jetzt anmelden**, "
+            "um freigeschaltet zu werden.",
+            view=AnmeldeStart(), allowed_mentions=discord.AllowedMentions(users=True))
+        BEGRUESSUNGEN[member.id] = nachricht
+        # Spätestens nach 24 Stunden aufräumen, auch wenn die Anmeldung nie abgeschlossen wird
+        asyncio.get_running_loop().call_later(
+            24 * 3600, lambda: asyncio.ensure_future(begruessung_loeschen(member.id)))
+    except discord.HTTPException as fehler:
+        print(f"[Anmeldung] Begrüßung fehlgeschlagen: {fehler!r}")
+    try:
+        embed = discord.Embed(
+            title=f"👋 Willkommen bei {member.guild.name}!", color=discord.Color.gold(),
+            description=f"Damit du alle Channels siehst, melde dich kurz an:\n\n"
+                        f"**➡️ [Hier klicken – zur Anmeldung]({ch.jump_url})**\n\n"
+                        "Dort auf **Jetzt anmelden** klicken, Name, Alter, PSN-Name eintragen "
+                        "und deine Positionen wählen. Dauert 1 Minute.")
+        await member.send(embed=embed)
+    except discord.HTTPException:
+        pass  # DMs vom Server ausgeschaltet
 
 
 def manager_channel(guild):
@@ -212,6 +278,7 @@ class PositionsWahl(discord.ui.View):
                     f"Hauptposition: **{self.haupt}** · Nebenpositionen: **{neben_text}**\n"
                     "Du siehst jetzt alle Channels. Positionen ändern geht jederzeit mit `/positionen`.")
         await bericht_an_manager(member, self.angaben, self.haupt, neben)
+        await begruessung_loeschen(member.id)
 
 
 async def bericht_an_manager(member, angaben, haupt, neben):
@@ -308,6 +375,14 @@ def richte_anmeldung_ein(bot):
         if not registriert:
             bot.add_view(AnmeldeStart())
             registriert = True
+
+    @bot.listen("on_member_join")
+    async def begruessen(member):
+        await neues_mitglied_begruessen(member)
+
+    @bot.listen("on_member_remove")
+    async def verlassen(member):
+        await begruessung_loeschen(member.id)
 
     @bot.command(name="anmeldung")
     @commands_has_manage_guild()
