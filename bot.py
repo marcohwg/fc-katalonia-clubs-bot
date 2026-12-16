@@ -6,6 +6,7 @@ import random
 import re
 from aufstellung_bild import erstelle_bild
 from ea_statistik import richte_statistik_ein
+from anmeldung import richte_anmeldung_ein
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -442,6 +443,9 @@ async def aufstellung(ctx):
 
 # SYSTEM 4: SPIELSTATISTIKEN VON EA (siehe ea_statistik.py)
 richte_statistik_ein(bot)
+
+# SYSTEM 5: ANMELDUNG NEUER MITGLIEDER (siehe anmeldung.py)
+richte_anmeldung_ein(bot)
 
 # ZIEHT DAS TOKEN SICHER AUS DEN RENDER-ENVIRONMENT-EINSTELLUNGEN
 TOKEN = os.getenv("DISCORD_TOKEN")
