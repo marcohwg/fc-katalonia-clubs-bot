@@ -31,121 +31,161 @@ POSITIONS = [
 #  GEMEINSAME ELEMENTE (DROPDOWNS)
 # ==========================================
 
+# Die Anmelde-Listen werden NUR in der Nachricht selbst gespeichert (Mention + Position).
+# So funktionieren die Knöpfe auch nach einem Neustart des Bots weiter.
+EINTRAG_MUSTER = re.compile(r"^\d+\.\s+(?:<@!?(\d+)>|\*\*(.+?)\*\*)\s+\(([^()]*)\)\s*$")
+
+
+def lies_teilnehmer(nachricht):
+    """Liest die Teilnehmer aus dem ersten Feld des Embeds: Liste von {id, name, pos}."""
+    if not nachricht.embeds or not nachricht.embeds[0].fields:
+        return []
+    teilnehmer = []
+    for zeile in (nachricht.embeds[0].fields[0].value or "").splitlines():
+        t = EINTRAG_MUSTER.match(zeile.strip())
+        if t:
+            teilnehmer.append({"id": int(t[1]) if t[1] else None, "name": t[2], "pos": t[3]})
+    return teilnehmer
+
+
+def teilnehmer_text(teilnehmer):
+    zeilen = []
+    for i, t in enumerate(teilnehmer, start=1):
+        wer = f"<@{t['id']}>" if t["id"] else f"**{t['name']}**"
+        zeilen.append(f"{i}. {wer} ({t['pos']})")
+    return "\n".join(zeilen)
+
+
+def ist_person(eintrag, user):
+    """Neue Einträge per ID, alte Einträge (vor dem Umbau) per Anzeigename."""
+    if eintrag["id"] is not None:
+        return eintrag["id"] == user.id
+    return eintrag["name"] == user.display_name
+
+
+def info_aus_nachricht(nachricht):
+    if not nachricht.embeds:
+        return ""
+    t = re.search(r"\*\*Termin:\*\* (.*?)\n\nKlicke", nachricht.embeds[0].description or "", re.S)
+    return t[1] if t else ""
+
+
 class PositionSelect(discord.ui.Select):
-    def __init__(self, view_instance):
+    def __init__(self, nachricht, embed_bauer):
         super().__init__(placeholder="Wähle deine Position...", min_values=1, max_values=1, options=POSITIONS)
-        self.view_instance = view_instance
+        self.nachricht = nachricht
+        self.embed_bauer = embed_bauer
 
     async def callback(self, interaction: discord.Interaction):
-        spieler_name = interaction.user.display_name
         gewaehlte_pos = self.values[0]
-        self.view_instance.teilnehmer[interaction.user.id] = (spieler_name, gewaehlte_pos)
-        await self.view_instance.main_message.edit(embed=self.view_instance.erstelle_embed())
+        # Frisch laden, damit gleichzeitige Anmeldungen nicht verloren gehen
+        nachricht = await self.nachricht.channel.fetch_message(self.nachricht.id)
+        teilnehmer = [t for t in lies_teilnehmer(nachricht) if not ist_person(t, interaction.user)]
+        teilnehmer.append({"id": interaction.user.id, "name": interaction.user.display_name, "pos": gewaehlte_pos})
+        await nachricht.edit(embed=self.embed_bauer(nachricht, teilnehmer))
         await interaction.response.edit_message(content=f"✅ Du hast dich als **{gewaehlte_pos}** eingetragen!", view=None)
+
+
+async def anmeldung_abmelden(interaction, embed_bauer):
+    nachricht = interaction.message
+    teilnehmer = lies_teilnehmer(nachricht)
+    rest = [t for t in teilnehmer if not ist_person(t, interaction.user)]
+    if len(rest) == len(teilnehmer):
+        await interaction.response.send_message("Du warst gar nicht angemeldet!", ephemeral=True)
+        return
+    await nachricht.edit(embed=embed_bauer(nachricht, rest))
+    await interaction.response.send_message("Du hast dich abgemeldet.", ephemeral=True)
+
 
 # ==========================================
 #  SYSTEM 1: DEIN NORMALER MATCHDAY (!termin)
 # ==========================================
 
-class TurnierAnmeldungView(discord.ui.View):
-    def __init__(self, info_text):
-        super().__init__(timeout=None)
-        self.teilnehmer = {}
-        self.info_text = info_text
-        self.main_message = None
+def termin_embed(info_text, teilnehmer):
+    embed = discord.Embed(
+        title="📅 Fc Katalonia Matchday",
+        description=f"ℹ️ **Termin:** {info_text}\n\nKlicke unten auf **Teilnehmen**, um dich einzutragen!",
+        color=discord.Color.blue()
+    )
+    embed.add_field(name="Aufstellung:", value=teilnehmer_text(teilnehmer) or "*Noch keine Anmeldungen*", inline=False)
+    return embed
 
-    def erstelle_embed(self):
-        embed = discord.Embed(
-            title="📅 Fc Katalonia Matchday", 
-            description=f"ℹ️ **Termin:** {self.info_text}\n\nKlicke unten auf **Teilnehmen**, um dich einzutragen!", 
-            color=discord.Color.blue()
-        )
-        
-        if not self.teilnehmer:
-            embed.add_field(name="Aufstellung:", value="*Noch keine Anmeldungen*", inline=False)
-        else:
-            liste_text = ""
-            for i, (name, pos) in enumerate(self.teilnehmer.values(), start=1):
-                liste_text += f"{i}. **{name}** ({pos})\n"
-            embed.add_field(name="Aufstellung:", value=liste_text, inline=False)
-            
-        return embed
+
+def termin_embed_aus(nachricht, teilnehmer):
+    return termin_embed(info_aus_nachricht(nachricht), teilnehmer)
+
+
+class TurnierAnmeldungView(discord.ui.View):
+    """Ohne eigenen Speicher: liest und schreibt die Liste in der Nachricht (neustartfest)."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
 
     @discord.ui.button(label="Teilnehmen", style=discord.ButtonStyle.green, custom_id="join_btn")
     async def teilnehmen(self, interaction: discord.Interaction, button: discord.ui.Button):
         dropdown_view = discord.ui.View()
-        dropdown_view.add_item(PositionSelect(self))
+        dropdown_view.add_item(PositionSelect(interaction.message, termin_embed_aus))
         await interaction.response.send_message("Auf welcher Position spielst du?", view=dropdown_view, ephemeral=True)
 
     @discord.ui.button(label="Abmelden", style=discord.ButtonStyle.danger, custom_id="leave_btn")
     async def abmelden(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id in self.teilnehmer:
-            del self.teilnehmer[interaction.user.id]
-            await self.main_message.edit(embed=self.erstelle_embed())
-            await interaction.response.send_message("Du hast dich abgemeldet.", ephemeral=True)
-        else:
-            await interaction.response.send_message("Du warst gar nicht angemeldet!", ephemeral=True)
+        await anmeldung_abmelden(interaction, termin_embed_aus)
 
 # ==========================================
 #  SYSTEM 2: DAS NEUE INTERNE MATCH (!internmatch)
 # ==========================================
+
+def internmatch_embed(teilnehmer):
+    embed = discord.Embed(
+        title="⚔️ FC Katalonia Internmatch",
+        description="Männer, wir splitten heute! Tragt euch ein und gebt eure Position an.\nDer Bot teilt danach automatisch fair auf.",
+        color=discord.Color.orange()
+    )
+    embed.add_field(name="Aktuelle Anmeldungen:", value=teilnehmer_text(teilnehmer) or "*Noch keine Spieler eingetragen*", inline=False)
+    return embed
+
+
+def internmatch_embed_aus(nachricht, teilnehmer):
+    return internmatch_embed(teilnehmer)
+
+
 class InternmatchView(discord.ui.View):
+    """Ohne eigenen Speicher: liest und schreibt die Liste in der Nachricht (neustartfest)."""
+
     def __init__(self):
         super().__init__(timeout=None)
-        self.teilnehmer = {}  # Speichert das interne Match getrennt ab
-        self.main_message = None
-
-    def erstelle_embed(self):
-        embed = discord.Embed(
-            title="⚔️ FC Katalonia Internmatch", 
-            description="Männer, wir splitten heute! Tragt euch ein und gebt eure Position an.\nDer Bot teilt danach automatisch fair auf.", 
-            color=discord.Color.orange()
-        )
-        
-        if not self.teilnehmer:
-            embed.add_field(name="Aktuelle Anmeldungen:", value="*Noch keine Spieler eingetragen*", inline=False)
-        else:
-            liste_text = ""
-            for i, (name, pos) in enumerate(self.teilnehmer.values(), start=1):
-                liste_text += f"{i}. **{name}** ({pos})\n"
-            embed.add_field(name="Aktuelle Anmeldungen:", value=liste_text, inline=False)
-            
-        return embed
 
     @discord.ui.button(label="Teilnehmen", style=discord.ButtonStyle.green, custom_id="intern_join_btn")
     async def teilnehmen(self, interaction: discord.Interaction, button: discord.ui.Button):
         dropdown_view = discord.ui.View()
-        dropdown_view.add_item(PositionSelect(self))
+        dropdown_view.add_item(PositionSelect(interaction.message, internmatch_embed_aus))
         await interaction.response.send_message("Auf welcher Position spielst du?", view=dropdown_view, ephemeral=True)
 
     @discord.ui.button(label="Abmelden", style=discord.ButtonStyle.danger, custom_id="intern_leave_btn")
     async def abmelden(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id in self.teilnehmer:
-            del self.teilnehmer[interaction.user.id]
-            await self.main_message.edit(embed=self.erstelle_embed())
-            await interaction.response.send_message("Du hast dich abgemeldet.", ephemeral=True)
-        else:
-            await interaction.response.send_message("Du warst gar nicht angemeldet!", ephemeral=True)
+        await anmeldung_abmelden(interaction, internmatch_embed_aus)
 
     @discord.ui.button(label="💥 Teams splitten", style=discord.ButtonStyle.blurple, custom_id="intern_split_btn")
     async def split_teams(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if len(self.teilnehmer) < 2:
+        teilnehmer = lies_teilnehmer(interaction.message)
+        if len(teilnehmer) < 2:
             await interaction.response.send_message("❌ Es müssen mindestens 2 Spieler angemeldet sein, um zu splitten!", ephemeral=True)
             return
 
         # --- FAIR SPLIT LOGIK ---
         toepfe = {"TW": [], "Verteidigung": [], "Mittelfeld": [], "Sturm": []}
-        
+
         # Sortierung in die strategischen Töpfe
-        for name, pos in self.teilnehmer.values():
-            spieler = {"name": name, "pos": pos}
+        for t in teilnehmer:
+            spieler = {"name": f"<@{t['id']}>" if t["id"] else f"**{t['name']}**", "pos": t["pos"]}
+            pos = t["pos"]
             if pos == "TW":
                 toepfe["TW"].append(spieler)
             elif pos in ["IV", "AV"]:
                 toepfe["Verteidigung"].append(spieler)
             elif pos in ["ZDM", "ZM", "ZOM"]:
                 toepfe["Mittelfeld"].append(spieler)
-            elif pos in ["ST", "Flügel"]:
+            else:  # ST, Flügel
                 toepfe["Sturm"].append(spieler)
 
         team_a = []
@@ -164,14 +204,14 @@ class InternmatchView(discord.ui.View):
 
         # Ergebnisfenster (Embed) bauen
         ergebnis_embed = discord.Embed(title="⚽ Die Teams wurden fair getrennt!", color=discord.Color.gold())
-        
-        text_a = "\n".join([f"- **{s['name']}** ({s['pos']})" for s in team_a]) if team_a else "_Keine Spieler_"
-        text_b = "\n".join([f"- **{s['name']}** ({s['pos']})" for s in team_b]) if team_b else "_Keine Spieler_"
-        
+
+        text_a = "\n".join([f"- {s['name']} ({s['pos']})" for s in team_a]) if team_a else "_Keine Spieler_"
+        text_b = "\n".join([f"- {s['name']} ({s['pos']})" for s in team_b]) if team_b else "_Keine Spieler_"
+
         ergebnis_embed.add_field(name="🟢 TEAM A", value=text_a, inline=False)
         ergebnis_embed.add_field(name="🔴 TEAM B", value=text_b, inline=False)
 
-        # Das Ergebnis wird als normale Nachricht in den Chat gepostet
+        # Das Ergebnis wird als normale Nachricht in den Chat gepostet (ohne jemanden zu pingen)
         await interaction.response.send_message(embed=ergebnis_embed)
 
 
@@ -407,25 +447,26 @@ class AufstellungBuilder(discord.ui.View):
 @bot.event
 async def on_ready():
     print(f"Bot ist online als {bot.user}")
+    # Knöpfe von !termin und !internmatch auch für ältere Nachrichten wieder aktivieren
+    if not getattr(bot, "_knoepfe_registriert", False):
+        bot.add_view(TurnierAnmeldungView())
+        bot.add_view(InternmatchView())
+        bot._knoepfe_registriert = True
 
 @bot.command()
 async def termin(ctx, *, info: str = "Keine Details angegeben"):
-    view = TurnierAnmeldungView(info_text=info)
     await ctx.message.delete()
-    
+
     rollen_ping = f"<@&{ROLLEN_ID}>"
-    
-    msg = await ctx.send(content=rollen_ping, embed=view.erstelle_embed(), view=view)
-    view.main_message = msg
+
+    await ctx.send(content=rollen_ping, embed=termin_embed(info, []), view=TurnierAnmeldungView())
     
 @bot.command()
 async def internmatch(ctx):
-    view = InternmatchView()
     await ctx.message.delete() # Löscht die eingegebene Nachricht
 
     rollen_ping = f"<@&{ROLLEN_ID}>"
-    msg = await ctx.send(content=rollen_ping, embed=view.erstelle_embed(), view=view)
-    view.main_message = msg
+    await ctx.send(content=rollen_ping, embed=internmatch_embed([]), view=InternmatchView())
 
 @bot.command()
 async def aufstellung(ctx):
