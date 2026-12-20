@@ -51,25 +51,31 @@ LEVEL = [(0, "Neuling"), (5, "Kaderspieler"), (15, "Stammspieler"), (30, "Leistu
 #  BERECHNUNG
 # ==========================================
 
+AUFSCHLUESSELUNG = ["Gespielt", "Sieg/Unentschieden", "Tore", "Vorlagen", "Weiße Weste", "Paraden",
+                    "Gegentore", "Zweikämpfe", "Passquote", "Rote Karten"]
+
+
+def punkte_aufgeschluesselt(p, spiel):
+    """Katalonia-Punkte eines Spielers in einem Spiel, nach Kategorie."""
+    pos = p.get("pos", "MF")
+    versucht, angekommen = p.get("paesse_versucht", 0), p.get("paesse_angekommen", 0)
+    return {
+        "Gespielt": 1,
+        "Sieg/Unentschieden": {"S": 2, "U": 1}.get(spiel["ergebnis"], 0),
+        "Tore": p.get("tore", 0) * TOR_PUNKTE.get(pos, 4),
+        "Vorlagen": p.get("vorlagen", 0) * 3,
+        "Weiße Weste": WEISSE_WESTE.get(pos, 0) if spiel["gegentore"] == 0 else 0,
+        "Paraden": p.get("paraden", 0) // 3 if pos == "TW" else 0,
+        "Gegentore": -(spiel["gegentore"] // 2) if pos in ("TW", "ABW") else 0,
+        "Zweikämpfe": p.get("zk_gewonnen", 0) // 3,
+        "Passquote": 1 if versucht >= 15 and angekommen / versucht >= 0.85 else 0,
+        "Rote Karten": -3 * p.get("rot", 0),
+    }
+
+
 def punkte(p, spiel):
     """Katalonia-Punkte eines Spielers in einem Spiel."""
-    pos = p.get("pos", "MF")
-    pkt = 1                                                          # gespielt
-    pkt += {"S": 2, "U": 1}.get(spiel["ergebnis"], 0)                # Sieg / Unentschieden
-    pkt += p.get("tore", 0) * TOR_PUNKTE.get(pos, 4)
-    pkt += p.get("vorlagen", 0) * 3
-    if spiel["gegentore"] == 0:
-        pkt += WEISSE_WESTE.get(pos, 0)
-    if pos == "TW":
-        pkt += p.get("paraden", 0) // 3
-    if pos in ("TW", "ABW"):
-        pkt -= spiel["gegentore"] // 2
-    pkt += p.get("zk_gewonnen", 0) // 3
-    versucht, angekommen = p.get("paesse_versucht", 0), p.get("paesse_angekommen", 0)
-    if versucht >= 15 and angekommen / versucht >= 0.85:
-        pkt += 1
-    pkt -= 3 * p.get("rot", 0)
-    return pkt
+    return sum(punkte_aufgeschluesselt(p, spiel).values())
 
 
 def wochen_grenzen(jetzt=None, vorwoche=False):
@@ -300,6 +306,44 @@ def ranking_nachricht(alle, spiele, start, ende):
     return embed
 
 
+def punkte_karte(name, spiele, start, ende):
+    """Embed: wie setzen sich die Punkte eines Spielers in der Woche zusammen?"""
+    eigene = [(m, p) for m in sorted(spiele, key=lambda m: m["zeit"]) for p in m["spieler"] if p["name"] == name]
+    zeitraum = f"{start:%d.%m.} – {(ende - timedelta(minutes=1)):%d.%m.%Y}"
+    if not eigene:
+        return discord.Embed(title=f"⭐ {name}", color=discord.Color.gold(),
+                             description=f"Keine Spiele im Zeitraum {zeitraum}.")
+    summe = {k: 0 for k in AUFSCHLUESSELUNG}
+    for m, p in eigene:
+        for k, v in punkte_aufgeschluesselt(p, m).items():
+            summe[k] += v
+    gesamt = sum(summe.values())
+    schnitt = gesamt / len(eigene)
+    w = spielerwerte(spiele)
+    rang = sorted((n for n, x in w.items() if x["spiele"] >= MIN_SPIELE), key=lambda n: -w[n]["schnitt"])
+    platz = (f"Platz **{rang.index(name) + 1}** von {len(rang)} (Schnitt)" if name in rang
+             else f"Noch **{MIN_SPIELE - len(eigene)} Spiel(e)** bis zur TOTW-Wertung")
+    embed = discord.Embed(
+        title=f"⭐ {name} – Katalonia-Punkte", color=discord.Color.gold(),
+        description=f"{zeitraum} · **{len(eigene)} Spiele** · **{gesamt} Punkte** · **Ø {schnitt:.1f}**\n{platz}")
+    zeilen = [f"{k}: **{'+' if v > 0 else ''}{v}**" for k, v in summe.items() if v]
+    embed.add_field(name="Zusammensetzung (Woche)", value="\n".join(zeilen) or "–", inline=True)
+    spiel_zeilen = []
+    for m, p in eigene[-12:]:
+        zeichen = {"S": "✅", "N": "❌", "U": "➖"}[m["ergebnis"]]
+        teile = punkte_aufgeschluesselt(p, m)
+        extra = [f"{p['tore']} T" if p.get("tore") else "", f"{p['vorlagen']} V" if p.get("vorlagen") else ""]
+        extra = ", ".join(x for x in extra if x)
+        spiel_zeilen.append(f"{zeichen} {m['tore']}:{m['gegentore']} {discord.utils.escape_markdown(m['gegner'])[:18]}"
+                            f" ({p.get('pos', '?')}{', ' + extra if extra else ''}) → **{sum(teile.values())}**")
+    titel = "Spiele" if len(eigene) <= 12 else f"Letzte 12 von {len(eigene)} Spielen"
+    embed.add_field(name=titel, value="\n".join(spiel_zeilen)[:1024], inline=True)
+    embed.set_footer(text="Tor: TW 8 · ABW 6 · MF 5 · ST 4 | Vorlage 3 | Sieg 2 · Unentsch. 1 | Gespielt 1 | "
+                          "Weiße Weste TW/ABW 4, MF 1 | je 3 Paraden 1 | je 2 Gegentore −1 (TW/ABW) | "
+                          "je 3 Zweikämpfe 1 | Passquote ≥85 % 1 | Rot −3")
+    return embed
+
+
 def channel_endet_auf(guild, text):
     for ch in guild.text_channels:
         if ch.name.lower().endswith(text):
@@ -437,6 +481,30 @@ def richte_wochenwertung_ein(bot):
         bot.add_view(VorschauKnoepfe(wertung))
         if not sonntag.is_running():
             sonntag.start()
+
+    async def namen_vorschlaege(interaction: discord.Interaction, eingabe: str):
+        vorwoche = getattr(interaction.namespace, "woche", None) == "letzte"
+        start, ende = wochen_grenzen(vorwoche=vorwoche)
+        try:
+            spiele = spiele_der_woche(await wertung.alle_spiele(interaction.guild), start, ende)
+        except Exception:
+            return []
+        namen = sorted({p["name"] for m in spiele for p in m["spieler"]}, key=str.lower)
+        return [discord.app_commands.Choice(name=n, value=n) for n in namen if eingabe.lower() in n.lower()][:25]
+
+    @bot.tree.command(name="totw", description="Wie setzen sich deine Katalonia-Punkte zusammen? (nur du siehst es)")
+    @discord.app_commands.describe(spieler="PSN-Name (wie im Spiel)", woche="Diese oder letzte Woche")
+    @discord.app_commands.choices(woche=[discord.app_commands.Choice(name="Diese Woche", value="diese"),
+                                         discord.app_commands.Choice(name="Letzte Woche", value="letzte")])
+    @discord.app_commands.autocomplete(spieler=namen_vorschlaege)
+    async def totw(interaction: discord.Interaction, spieler: str,
+                   woche: discord.app_commands.Choice[str] = None):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        start, ende = wochen_grenzen(vorwoche=bool(woche and woche.value == "letzte"))
+        spiele = spiele_der_woche(await wertung.alle_spiele(interaction.guild), start, ende)
+        namen = {p["name"] for m in spiele for p in m["spieler"]}
+        name = next((n for n in namen if n.lower() == spieler.lower()), spieler)
+        await interaction.followup.send(embed=punkte_karte(name, spiele, start, ende), ephemeral=True)
 
     @bot.command(name="wochenwertung")
     async def wochenwertung(ctx, welche: str = ""):
