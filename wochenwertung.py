@@ -8,7 +8,7 @@ Ablauf: Sonntag 20:15 kommt eine Vorschau in #verwaltung (nur für Manager) mit 
 #einsatz-ranking. Zum Testen jederzeit: !wochenwertung (laufende Woche) / !wochenwertung vorwoche
 
 TOTW-Bewertung: eigene "Katalonia-Punkte" statt EA-Note (siehe punkte()). Gewertet wird der
-Schnitt pro Spiel, mindestens 3 Spiele in der Woche. Aufstellung 3-5-2 nach EA-Position.
+Schnitt pro Spiel, mindestens 7 Spiele in der Woche. Aufstellung 3-5-2 nach EA-Position.
 """
 
 import io
@@ -30,7 +30,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 TOTW_CHANNEL = "totw"
 RANKING_CHANNEL = "einsatz-ranking"
 VORSCHAU_UM = time(20, 15, tzinfo=BERLIN)
-MIN_SPIELE = 3
+MIN_SPIELE = 7
 
 # Katalonia-Punkte: Tor je nach Position, Rest für alle gleich
 TOR_PUNKTE = {"TW": 8, "ABW": 5, "MF": 3, "ST": 2}
@@ -122,7 +122,11 @@ def spielerwerte(spiele):
 
 def totw_auswahl(werte):
     """11 Spieler (1-3-5-2). Erst wer genug Spiele hat, Lücken mit den Besten darunter füllen."""
-    rang = lambda e: (e[1]["spiele"] >= MIN_SPIELE, e[1]["schnitt"], e[1]["punkte"], e[1]["spiele"])
+    def rang(e):
+        w = e[1]
+        if w["spiele"] >= MIN_SPIELE:
+            return (1, w["schnitt"], w["punkte"], w["spiele"])
+        return (0, w["spiele"], w["schnitt"], w["punkte"])   # Auffüller: wer am nächsten an MIN_SPIELE ist
     vergeben, elf = set(), {}
     for pos, plaetze in PLAETZE.items():
         kandidaten = sorted(((n, w) for n, w in werte.items() if w["hauptpos"] == pos), key=rang, reverse=True)
