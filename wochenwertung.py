@@ -21,6 +21,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFilter
 
 import aufstellung_bild as ab
+import bericht_bild as bb
 from anmeldung import manager_channel
 from bot_hilfen import ist_manager
 from ea_statistik import TEAMS, SpielSpeicher
@@ -262,28 +263,25 @@ def totw_nachricht(spiele, start, ende):
 
 
 def ranking_nachricht(alle, spiele, start, ende):
+    """(embed, datei) – Bild mit Treppchen und Liste, Level-Aufstiege als Text."""
     woche = spielerwerte(spiele)
     gesamt_bis_ende = spielerwerte([m for m in alle if m["zeit"] < ende.timestamp()])
     embed = discord.Embed(title="📈 Einsatz-Ranking", color=discord.Color.blue())
     embed.set_footer(text=wochen_id(start, ende) + " · Level nach allen gespielten Spielen")
     if not woche:
         embed.description = "Diese Woche wurden keine Spiele gespielt."
-        return embed
-    medaillen = {1: "🥇", 2: "🥈", 3: "🥉"}
-    zeilen = []
+        return embed, None
     sortiert = sorted(woche.items(), key=lambda e: (-e[1]["spiele"], e[0].lower()))
-    for i, (name, w) in enumerate(sortiert[:25], 1):
+    eintraege = []
+    for name, w in sortiert:
         t1 = w["teams"].get(TEAMS["1"]["name"], 0)
         t2 = w["teams"].get(TEAMS["2"]["name"], 0)
-        gesamt = gesamt_bis_ende.get(name, w)["spiele"]
-        lvl, _ = level_fuer(gesamt)
-        aufteilung = " · ".join(t for t in (f"K1: {t1}" if t1 else "", f"K2: {t2}" if t2 else "") if t)
-        zeilen.append(f"{medaillen.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** – "
-                      f"{w['spiele']} {'Spiel' if w['spiele'] == 1 else 'Spiele'} ({aufteilung}) · Lvl {lvl}")
-    embed.description = (f"**{len(spiele)} Spiele** diese Woche, **{len(woche)} Spieler** im Einsatz.\n\n"
-                         + "\n".join(zeilen))
-    if len(sortiert) > 25:
-        embed.description += f"\n… und {len(sortiert) - 25} weitere"
+        lvl, _ = level_fuer(gesamt_bis_ende.get(name, w)["spiele"])
+        eintraege.append((name, t1, t2, lvl))
+    fleissig = sortiert[0]
+    embed.description = (f"**{len(spiele)} Spiele** diese Woche, **{len(woche)} Spieler** im Einsatz.\n"
+                         f"🔥 Fleißigster Spieler: **{discord.utils.escape_markdown(fleissig[0])}** mit "
+                         f"**{fleissig[1]['spiele']} Spielen**")
 
     aufstiege = []
     for name, w in sortiert:
@@ -305,7 +303,9 @@ def ranking_nachricht(alle, spiele, start, ende):
         embed.add_field(name="🎉 Level-Aufstiege", value=text.strip(), inline=False)
     embed.add_field(name="ℹ️ Level", inline=False, value=" · ".join(
         f"{i}: {titel} ({ab_spielen}+)" for i, (ab_spielen, titel) in enumerate(LEVEL, 1))[:1024])
-    return embed
+    datei = discord.File(ranking_bild(eintraege, start, ende, len(spiele)), filename="ranking.png")
+    embed.set_image(url="attachment://ranking.png")
+    return embed, datei
 
 
 def punkte_karte(name, spiele, start, ende):
@@ -344,6 +344,101 @@ def punkte_karte(name, spiele, start, ende):
                           "Weiße Weste TW/ABW 4, MF 1 | TW: je 2 Paraden 1 | je 2 Gegentore −1 (TW/ABW) | "
                           "Zweikämpfe: ABW je 2 → 1, sonst je 3 → 1 | Passquote ≥85 % 1 | Rot −3")
     return embed
+
+
+# ==========================================
+#  RANKING-BILD
+# ==========================================
+
+FARBE_K1 = (200, 45, 60)     # Katalonia 1: rot
+FARBE_K2 = (45, 100, 210)    # Katalonia 2: blau
+MEDAILLEN = [((240, 196, 90), "1"), ((200, 205, 215), "2"), ((205, 127, 60), "3")]
+
+
+def ranking_bild(eintraege, start, ende, anzahl_spiele):
+    """eintraege: Liste (name, spiele_k1, spiele_k2, level) nach Spielen sortiert."""
+    S = ab.S
+    d0 = None
+    liste = eintraege[3:20]
+    zeile_h = 58 * S
+    liste_y = 690 * S
+    b = bb.BREITE * S
+    h = liste_y + max(1, len(liste)) * zeile_h + 150 * S
+    bild = bb._hintergrund(b, h)
+    d = ImageDraw.Draw(bild)
+
+    # Kopf
+    ab.wappen_einfuegen(bild, (140 * S, 140 * S), 170 * S)
+    ab.gold_text(bild, (590 * S, 105 * S), "EINSATZ-RANKING", ab.schrift(ab.SCHRIFT_TITEL, 64 * S))
+    bb._pill(d, (590 * S, 185 * S), f"{start:%d.%m.} – {(ende - timedelta(minutes=1)):%d.%m.%Y}",
+             ab.schrift(ab.SCHRIFT_NAME, 28 * S), ab.NAVY, outline=ab.GOLD, textfarbe=ab.GOLD_HELL, pad=(26, 8))
+    # Legende
+    lf = ab.schrift(ab.SCHRIFT_NAME, 22 * S)
+    for i, (farbe, text) in enumerate(((FARBE_K1, "FC KATALONIA"), (FARBE_K2, "FC KATALONIA 2"))):
+        x = 420 * S + i * 260 * S
+        d.rounded_rectangle([x, 238 * S, x + 26 * S, 256 * S], radius=4 * S, fill=farbe)
+        d.text((x + 36 * S, 247 * S), text, font=lf, fill=bb.WEISS, anchor="lm")
+
+    def balken(x0, y, breite, k1, k2, maximum, hoehe=18 * S):
+        d.rounded_rectangle([x0, y - hoehe / 2, x0 + breite, y + hoehe / 2], radius=hoehe / 2, fill=ab.NAVY)
+        if not maximum:
+            return
+        w1 = breite * k1 / maximum
+        w2 = breite * k2 / maximum
+        if w1:
+            d.rounded_rectangle([x0, y - hoehe / 2, x0 + max(w1, hoehe), y + hoehe / 2], radius=hoehe / 2, fill=FARBE_K1)
+        if w2:
+            start_x = x0 + w1 - (hoehe / 2 if w1 else 0)
+            d.rounded_rectangle([start_x, y - hoehe / 2, x0 + max(w1 + w2, hoehe), y + hoehe / 2],
+                                radius=hoehe / 2, fill=FARBE_K2)
+
+    maximum = max((k1 + k2 for _, k1, k2, _ in eintraege), default=0)
+
+    # Treppchen: 2 - 1 - 3
+    plaetze = [(0, 500, 300, 330), (1, 175, 330, 300), (2, 825, 350, 280)]   # Platz 1 Mitte, 2 links, 3 rechts
+    for idx, mx, oben, hoehe in plaetze:
+        if idx >= len(eintraege):
+            continue
+        name, k1, k2, lvl = eintraege[idx]
+        farbe, nr = MEDAILLEN[idx]
+        mx, oben, hoehe = mx * S, oben * S, hoehe * S
+        breite = 290 * S
+        box = [mx - breite / 2, oben, mx + breite / 2, oben + hoehe]
+        d.rounded_rectangle(box, radius=18 * S, fill=ab.NAVY_HELL, outline=farbe, width=4 * S)
+        d.ellipse([mx - 36 * S, oben - 30 * S, mx + 36 * S, oben + 42 * S], fill=farbe, outline=ab.NAVY, width=4 * S)
+        d.text((mx, oben + 6 * S), nr, font=ab.schrift(ab.SCHRIFT_TITEL, 40 * S), fill=ab.NAVY, anchor="mm")
+        nf = ab.schrift(ab.SCHRIFT_NAME, 34 * S)
+        d.text((mx, oben + 85 * S), bb._kuerzen(d, name, nf, breite - 30 * S), font=nf, fill=bb.WEISS, anchor="mm")
+        d.text((mx, oben + 155 * S), str(k1 + k2), font=ab.schrift(ab.SCHRIFT_TITEL, 64 * S), fill=farbe, anchor="mm")
+        d.text((mx, oben + 200 * S), "SPIELE", font=ab.schrift(ab.SCHRIFT_NAME, 20 * S), fill=bb.GRAU, anchor="mm")
+        balken(mx - 110 * S, oben + 232 * S, 220 * S, k1, k2, k1 + k2, hoehe=14 * S)
+        bb._pill(d, (mx, oben + hoehe - 28 * S), f"LEVEL {lvl}", ab.schrift(ab.SCHRIFT_NAME, 20 * S),
+                 ab.NAVY, outline=farbe, textfarbe=farbe, pad=(14, 4))
+
+    # Liste ab Platz 4
+    links, rechts = 60 * S, b - 60 * S
+    y = liste_y
+    nf = ab.schrift(ab.SCHRIFT_NAME, 28 * S)
+    zf = ab.schrift(ab.SCHRIFT_NAME, 30 * S)
+    for i, (name, k1, k2, lvl) in enumerate(liste, start=4):
+        if i % 2 == 0:
+            d.rounded_rectangle([links, y - zeile_h / 2 + 4 * S, rechts, y + zeile_h / 2 - 4 * S], radius=10 * S,
+                                fill=ab.NAVY_HELL)
+        d.text((links + 40 * S, y), f"{i}.", font=zf, fill=ab.GOLD, anchor="mm")
+        d.text((links + 80 * S, y), bb._kuerzen(d, name, nf, 300 * S), font=nf, fill=bb.WEISS, anchor="lm")
+        balken(links + 400 * S, y, 320 * S, k1, k2, maximum)
+        d.text((links + 760 * S, y), str(k1 + k2), font=zf, fill=bb.WEISS, anchor="mm")
+        bb._pill(d, (rechts - 50 * S, y), f"LVL {lvl}", ab.schrift(ab.SCHRIFT_NAME, 18 * S), ab.NAVY,
+                 outline=ab.GOLD_DUNKEL, textfarbe=ab.GOLD_HELL, pad=(10, 3))
+        y += zeile_h
+    if not liste:
+        d.text((b / 2, y), "–", font=zf, fill=bb.GRAU, anchor="mm")
+
+    rest = len(eintraege) - 3 - len(liste)
+    fuss = f"{anzahl_spiele} SPIELE  ·  {len(eintraege)} SPIELER IM EINSATZ" + (f"  ·  +{rest} WEITERE" if rest > 0 else "")
+    d.text((b / 2, h - 60 * S), fuss, font=ab.schrift(ab.SCHRIFT_TITEL, 20 * S), fill=ab.GOLD_DUNKEL, anchor="mm")
+    bb._rahmen(bild)
+    return bb._png(bild)
 
 
 def channel_endet_auf(guild, text):
@@ -437,7 +532,7 @@ class Wochenwertung:
         if art == "totw":
             embed, datei = totw_nachricht(spiele, start, ende)
         else:
-            embed, datei = ranking_nachricht(alle, spiele, start, ende), None
+            embed, datei = ranking_nachricht(alle, spiele, start, ende)
         embed.title = "👀 VORSCHAU – " + embed.title
         return embed, datei
 
