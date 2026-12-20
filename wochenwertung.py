@@ -35,7 +35,8 @@ MIN_SPIELE = 3
 # Katalonia-Punkte: Tor je nach Position, Rest für alle gleich
 TOR_PUNKTE = {"TW": 8, "ABW": 5, "MF": 3, "ST": 2}
 PARADEN_JE = 2              # TW: 1 Punkt je 2 Paraden
-ZWEIKAEMPFE_JE = {"ABW": 2}  # ABW: 1 Punkt je 2 gewonnene Zweikämpfe, alle anderen je 3
+ZWEIKAEMPFE_JE = {"ABW": 2}
+PASSQUOTE_AB = {"TW": 0.80, "ABW": 0.80, "MF": 0.75, "ST": 0.75}   # +1 ab dieser Quote (mind. 15 Pässe)  # ABW: 1 Punkt je 2 gewonnene Zweikämpfe, alle anderen je 3
 WEISSE_WESTE = {"TW": 4, "ABW": 4, "MF": 1, "ST": 0}
 
 # 3-5-2: Plätze im Bild (x, y wie bei !aufstellung: x 0 = links, y 0 = vorne)
@@ -71,7 +72,7 @@ def punkte_aufgeschluesselt(p, spiel):
         "Paraden": p.get("paraden", 0) // PARADEN_JE if pos == "TW" else 0,
         "Gegentore": -(spiel["gegentore"] // 2) if pos in ("TW", "ABW") else 0,
         "Zweikämpfe": p.get("zk_gewonnen", 0) // ZWEIKAEMPFE_JE.get(pos, 3),
-        "Passquote": 1 if versucht >= 15 and angekommen / versucht >= 0.85 else 0,
+        "Passquote": 1 if versucht >= 15 and angekommen / versucht >= PASSQUOTE_AB.get(pos, 0.75) else 0,
         "Rote Karten": -3 * p.get("rot", 0),
     }
 
@@ -342,7 +343,7 @@ def punkte_karte(name, spiele, start, ende):
     embed.add_field(name=titel, value="\n".join(spiel_zeilen)[:1024], inline=True)
     embed.set_footer(text="Tor: TW 8 · ABW 5 · MF 3 · ST 2 | Vorlage 3 | Sieg 2 · Unentsch. 1 | Gespielt 1 | "
                           "Weiße Weste TW/ABW 4, MF 1 | TW: je 2 Paraden 1 | je 2 Gegentore −1 (TW/ABW) | "
-                          "Zweikämpfe: ABW je 2 → 1, sonst je 3 → 1 | Passquote ≥85 % 1 | Rot −3")
+                          "Zweikämpfe: ABW je 2 → 1, sonst je 3 → 1 | Passquote TW/ABW ≥80 %, MF/ST ≥75 % (mind. 15) 1 | Rot −3")
     return embed
 
 
