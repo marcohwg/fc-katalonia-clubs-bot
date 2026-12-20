@@ -1,0 +1,452 @@
+"""Wochenwertung: Team of the Week (TOTW) und Einsatz-Ranking mit Leveln.
+
+Daten: die Spiele beider Teams aus #statistik-daten und #statistik-daten-2 (vom PC-Skript).
+Woche: Sonntag 20:00 bis Sonntag 20:00 (Berlin). Gezählt werden alle Spielarten.
+
+Ablauf: Sonntag 20:15 kommt eine Vorschau in #verwaltung (nur für Manager) mit den Knöpfen
+"Veröffentlichen", "Neu berechnen", "Verwerfen". Erst "Veröffentlichen" postet in #totw bzw.
+#einsatz-ranking. Zum Testen jederzeit: !wochenwertung (laufende Woche) / !wochenwertung vorwoche
+
+TOTW-Bewertung: eigene "Katalonia-Punkte" statt EA-Note (siehe punkte()). Gewertet wird der
+Schnitt pro Spiel, mindestens 3 Spiele in der Woche. Aufstellung 3-5-2 nach EA-Position.
+"""
+
+import io
+import re
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import discord
+from discord.ext import commands, tasks
+from PIL import Image, ImageDraw, ImageFilter
+
+import aufstellung_bild as ab
+from anmeldung import manager_channel
+from bot_hilfen import ist_manager
+from ea_statistik import TEAMS, SpielSpeicher
+
+BERLIN = ZoneInfo("Europe/Berlin")
+TOTW_CHANNEL = "totw"
+RANKING_CHANNEL = "einsatz-ranking"
+VORSCHAU_UM = time(20, 15, tzinfo=BERLIN)
+MIN_SPIELE = 3
+
+# Katalonia-Punkte: Tor je nach Position, Rest für alle gleich
+TOR_PUNKTE = {"TW": 8, "ABW": 6, "MF": 5, "ST": 4}
+WEISSE_WESTE = {"TW": 4, "ABW": 4, "MF": 1, "ST": 0}
+
+# 3-5-2: Plätze im Bild (x, y wie bei !aufstellung: x 0 = links, y 0 = vorne)
+PLAETZE = {
+    "TW": [(0.50, 0.925)],
+    "ABW": [(0.22, 0.755), (0.50, 0.755), (0.78, 0.755)],
+    "MF": [(0.31, 0.585), (0.69, 0.585), (0.50, 0.42), (0.11, 0.49), (0.89, 0.49)],
+    "ST": [(0.35, 0.20), (0.65, 0.20)],
+}
+
+LEVEL = [(0, "Neuling"), (5, "Kaderspieler"), (15, "Stammspieler"), (30, "Leistungsträger"),
+         (50, "Führungsspieler"), (80, "Kapitän"), (120, "Vereinsikone"), (200, "Legende")]
+
+
+# ==========================================
+#  BERECHNUNG
+# ==========================================
+
+def punkte(p, spiel):
+    """Katalonia-Punkte eines Spielers in einem Spiel."""
+    pos = p.get("pos", "MF")
+    pkt = 1                                                          # gespielt
+    pkt += {"S": 2, "U": 1}.get(spiel["ergebnis"], 0)                # Sieg / Unentschieden
+    pkt += p.get("tore", 0) * TOR_PUNKTE.get(pos, 4)
+    pkt += p.get("vorlagen", 0) * 3
+    if spiel["gegentore"] == 0:
+        pkt += WEISSE_WESTE.get(pos, 0)
+    if pos == "TW":
+        pkt += p.get("paraden", 0) // 3
+    if pos in ("TW", "ABW"):
+        pkt -= spiel["gegentore"] // 2
+    pkt += p.get("zk_gewonnen", 0) // 3
+    versucht, angekommen = p.get("paesse_versucht", 0), p.get("paesse_angekommen", 0)
+    if versucht >= 15 and angekommen / versucht >= 0.85:
+        pkt += 1
+    pkt -= 3 * p.get("rot", 0)
+    return pkt
+
+
+def wochen_grenzen(jetzt=None, vorwoche=False):
+    """(start, ende) der Woche Sonntag 20:00 -> Sonntag 20:00, die 'jetzt' betrifft.
+    Bis eine Stunde nach Wochenende zählt noch die gerade beendete Woche."""
+    jetzt = (jetzt or datetime.now(BERLIN)).astimezone(BERLIN)
+    bezug = jetzt - timedelta(hours=1)
+    ende = bezug.replace(hour=20, minute=0, second=0, microsecond=0)
+    ende += timedelta(days=(6 - ende.weekday()) % 7)               # nächster Sonntag (oder heute)
+    if ende < bezug:
+        ende += timedelta(days=7)
+    if vorwoche:
+        ende -= timedelta(days=7)
+    return ende - timedelta(days=7), ende
+
+
+def spiele_der_woche(alle, start, ende):
+    return [m for m in alle if start.timestamp() <= m["zeit"] < ende.timestamp()]
+
+
+def spielerwerte(spiele):
+    """Pro PSN-Name: Spiele, Punkte, Positionen, Spiele je Team."""
+    werte = {}
+    for m in spiele:
+        for p in m["spieler"]:
+            w = werte.setdefault(p["name"], {"spiele": 0, "punkte": 0, "pos": {}, "teams": {}, "tore": 0,
+                                             "vorlagen": 0})
+            w["spiele"] += 1
+            w["punkte"] += punkte(p, m)
+            w["tore"] += p.get("tore", 0)
+            w["vorlagen"] += p.get("vorlagen", 0)
+            w["pos"][p.get("pos", "MF")] = w["pos"].get(p.get("pos", "MF"), 0) + 1
+            team = m.get("team", "FC Katalonia")
+            w["teams"][team] = w["teams"].get(team, 0) + 1
+    for w in werte.values():
+        w["schnitt"] = w["punkte"] / w["spiele"]
+        w["hauptpos"] = max(w["pos"], key=lambda k: (w["pos"][k], k == "TW"))
+    return werte
+
+
+def totw_auswahl(werte):
+    """11 Spieler (1-3-5-2). Erst wer genug Spiele hat, Lücken mit den Besten darunter füllen."""
+    rang = lambda e: (e[1]["spiele"] >= MIN_SPIELE, e[1]["schnitt"], e[1]["punkte"], e[1]["spiele"])
+    vergeben, elf = set(), {}
+    for pos, plaetze in PLAETZE.items():
+        kandidaten = sorted(((n, w) for n, w in werte.items() if w["hauptpos"] == pos), key=rang, reverse=True)
+        elf[pos] = [(n, w) for n, w in kandidaten[:len(plaetze)]]
+        vergeben.update(n for n, _ in elf[pos])
+    # Leere Plätze (z. B. kein Torwart diese Woche) mit Spielern füllen, die dort auch gespielt haben
+    for pos, plaetze in PLAETZE.items():
+        while len(elf[pos]) < len(plaetze):
+            rest = sorted(((n, w) for n, w in werte.items() if n not in vergeben and w["pos"].get(pos)),
+                          key=rang, reverse=True)
+            if not rest:
+                break
+            elf[pos].append(rest[0])
+            vergeben.add(rest[0][0])
+    return elf
+
+
+def spieler_der_woche(werte):
+    genug = [(n, w) for n, w in werte.items() if w["spiele"] >= MIN_SPIELE] or list(werte.items())
+    if not genug:
+        return None
+    return max(genug, key=lambda e: (e[1]["schnitt"], e[1]["punkte"]))
+
+
+def level_fuer(spiele):
+    nr, titel = 1, LEVEL[0][1]
+    for i, (ab_spielen, name) in enumerate(LEVEL, 1):
+        if spiele >= ab_spielen:
+            nr, titel = i, name
+    return nr, titel
+
+
+def naechstes_level(spiele):
+    for ab_spielen, name in LEVEL:
+        if spiele < ab_spielen:
+            return ab_spielen, name
+    return None
+
+
+# ==========================================
+#  TOTW-BILD (Look wie !aufstellung)
+# ==========================================
+
+def totw_bild(elf, sdw_name, start, ende):
+    S = ab.S
+    bild = ab.hintergrund()
+    ab.rahmen(bild)
+    ab.spielfeld(bild)
+    ab.kopfzeile(bild, "TEAM OF THE WEEK")
+    ab.gold_text(bild, (650 * S, 268 * S), f"{start:%d.%m.} – {(ende - timedelta(minutes=1)):%d.%m.%Y}",
+                 ab.schrift(ab.SCHRIFT_NAME, 30 * S), schatten=False)
+
+    g = 122 * S
+    plaetze = []
+    for pos, liste in elf.items():
+        for (name, w), (x, y) in zip(liste, PLAETZE[pos]):
+            cx, cy = ab.projiziere(x, y)
+            cy -= 22 * S
+            plaetze.append((pos, cx, cy, name, w))
+    plaetze.sort(key=lambda p: p[2])
+    for pos, cx, cy, name, w in plaetze:
+        if name == sdw_name:  # Spieler der Woche: goldener Schein hinter dem Trikot
+            r = int(0.9 * g)
+            schein = Image.new("RGBA", (4 * r, 4 * r), (0, 0, 0, 0))
+            ImageDraw.Draw(schein).ellipse([r, r, 3 * r, 3 * r], fill=ab.GOLD + (170,))
+            schein = schein.filter(ImageFilter.GaussianBlur(r * 0.35))
+            bild.alpha_composite(schein, (int(cx - 2 * r), int(cy + 0.1 * g - 2 * r)))
+        ab.trikot(bild, cx, cy, g, torwart=(pos == "TW"))
+
+    f_wert = ab.schrift(ab.SCHRIFT_TITEL, 22 * S)
+    for pos, cx, cy, name, w in plaetze:
+        text = ab.kuerzen(name).upper()
+        f = ab.passende_schrift(text, ab.SCHRIFT_NAME, 28 * S, 0.58 * g)
+        ab.gold_text(bild, (cx, cy + 0.06 * g), text, f, schatten=False)
+        ab.gold_text(bild, (cx, cy + 0.66 * g), f"{pos} · {w['schnitt']:.1f}", f_wert)
+        if name == sdw_name:  # Plakette über dem Trikot
+            d = ImageDraw.Draw(bild)
+            f_sdw = ab.schrift(ab.SCHRIFT_TITEL, 17 * S)
+            text = "SPIELER DER WOCHE"
+            tb = d.textbbox((0, 0), text, font=f_sdw)
+            bw, bh = tb[2] - tb[0] + 28 * S, tb[3] - tb[1] + 16 * S
+            y = cy - 0.62 * g
+            d.rounded_rectangle([cx - bw / 2, y - bh / 2, cx + bw / 2, y + bh / 2], radius=bh / 2,
+                                fill=ab.GOLD, outline=ab.GOLD_HELL, width=2 * S)
+            d.text((cx, y), text, font=f_sdw, fill=ab.NAVY, anchor="mm")
+
+    ende_bild = bild.convert("RGB").resize((ab.B // S, ab.H // S), Image.LANCZOS)
+    puffer = io.BytesIO()
+    ende_bild.save(puffer, format="PNG")
+    puffer.seek(0)
+    return puffer
+
+
+# ==========================================
+#  NACHRICHTEN
+# ==========================================
+
+def wochen_id(start, ende):
+    return f"Woche {start:%d.%m.%Y %H:%M} – {ende:%d.%m.%Y %H:%M}"
+
+
+def lies_wochen_id(text):
+    t = re.search(r"Woche (\d\d\.\d\d\.\d{4} \d\d:\d\d) – (\d\d\.\d\d\.\d{4} \d\d:\d\d)", text or "")
+    if not t:
+        return None
+    lies = lambda s: datetime.strptime(s, "%d.%m.%Y %H:%M").replace(tzinfo=BERLIN)
+    return lies(t[1]), lies(t[2])
+
+
+def totw_nachricht(spiele, start, ende):
+    """(embed, datei) oder (embed, None), wenn es keine Spiele gab."""
+    werte = spielerwerte(spiele)
+    embed = discord.Embed(title="⭐ Team of the Week", color=discord.Color.gold())
+    embed.set_footer(text=wochen_id(start, ende) + " · Katalonia-Punkte pro Spiel")
+    if not werte:
+        embed.description = "Diese Woche wurden keine Spiele gespielt."
+        return embed, None
+    elf = totw_auswahl(werte)
+    sdw = spieler_der_woche(werte)
+    sdw_name = sdw[0] if sdw else None
+    zeilen = []
+    for pos in ("TW", "ABW", "MF", "ST"):
+        for name, w in elf[pos]:
+            hinweis = "" if w["spiele"] >= MIN_SPIELE else " ¹"
+            zeilen.append(f"`{pos:<3}` **{discord.utils.escape_markdown(name)}** – Ø {w['schnitt']:.1f} "
+                          f"({w['spiele']} Sp.){hinweis}")
+    embed.description = (f"**{len(spiele)} Spiele** von FC Katalonia & FC Katalonia 2 ausgewertet.\n\n"
+                         + "\n".join(zeilen))
+    if any(w["spiele"] < MIN_SPIELE for liste in elf.values() for _, w in liste):
+        embed.description += f"\n\n¹ weniger als {MIN_SPIELE} Spiele – Platz sonst leer geblieben"
+    if sdw:
+        n, w = sdw
+        embed.add_field(name="🏆 Spieler der Woche", inline=False,
+                        value=f"**{discord.utils.escape_markdown(n)}** – Ø {w['schnitt']:.1f} Punkte in "
+                              f"{w['spiele']} Spielen ({w['tore']} Tore, {w['vorlagen']} Vorlagen)")
+    datei = discord.File(totw_bild(elf, sdw_name, start, ende), filename="totw.png")
+    embed.set_image(url="attachment://totw.png")
+    return embed, datei
+
+
+def ranking_nachricht(alle, spiele, start, ende):
+    woche = spielerwerte(spiele)
+    gesamt_bis_ende = spielerwerte([m for m in alle if m["zeit"] < ende.timestamp()])
+    embed = discord.Embed(title="📈 Einsatz-Ranking", color=discord.Color.blue())
+    embed.set_footer(text=wochen_id(start, ende) + " · Level nach allen gespielten Spielen")
+    if not woche:
+        embed.description = "Diese Woche wurden keine Spiele gespielt."
+        return embed
+    medaillen = {1: "🥇", 2: "🥈", 3: "🥉"}
+    zeilen = []
+    sortiert = sorted(woche.items(), key=lambda e: (-e[1]["spiele"], e[0].lower()))
+    for i, (name, w) in enumerate(sortiert[:25], 1):
+        t1 = w["teams"].get(TEAMS["1"]["name"], 0)
+        t2 = w["teams"].get(TEAMS["2"]["name"], 0)
+        gesamt = gesamt_bis_ende.get(name, w)["spiele"]
+        lvl, _ = level_fuer(gesamt)
+        aufteilung = " · ".join(t for t in (f"K1: {t1}" if t1 else "", f"K2: {t2}" if t2 else "") if t)
+        zeilen.append(f"{medaillen.get(i, f'`{i:>2}.`')} **{discord.utils.escape_markdown(name)}** – "
+                      f"{w['spiele']} {'Spiel' if w['spiele'] == 1 else 'Spiele'} ({aufteilung}) · Lvl {lvl}")
+    embed.description = (f"**{len(spiele)} Spiele** diese Woche, **{len(woche)} Spieler** im Einsatz.\n\n"
+                         + "\n".join(zeilen))
+    if len(sortiert) > 25:
+        embed.description += f"\n… und {len(sortiert) - 25} weitere"
+
+    aufstiege = []
+    for name, w in sortiert:
+        nachher = gesamt_bis_ende.get(name, w)["spiele"]
+        vorher = nachher - w["spiele"]
+        lvl_vorher, lvl_nachher = level_fuer(vorher)[0], level_fuer(nachher)
+        if lvl_nachher[0] > lvl_vorher:
+            aufstiege.append(f"⬆️ **{discord.utils.escape_markdown(name)}** ist jetzt **Level {lvl_nachher[0]} – "
+                             f"{lvl_nachher[1]}** ({nachher} Spiele)")
+    if aufstiege:
+        text, gezeigt = "", 0
+        for zeile in aufstiege:
+            if len(text) + len(zeile) + 40 > 1024:
+                break
+            text += zeile + "\n"
+            gezeigt += 1
+        if gezeigt < len(aufstiege):
+            text += f"… und {len(aufstiege) - gezeigt} weitere"
+        embed.add_field(name="🎉 Level-Aufstiege", value=text.strip(), inline=False)
+    embed.add_field(name="ℹ️ Level", inline=False, value=" · ".join(
+        f"{i}: {titel} ({ab_spielen}+)" for i, (ab_spielen, titel) in enumerate(LEVEL, 1))[:1024])
+    return embed
+
+
+def channel_endet_auf(guild, text):
+    for ch in guild.text_channels:
+        if ch.name.lower().endswith(text):
+            return ch
+    return None
+
+
+# ==========================================
+#  VORSCHAU MIT KNÖPFEN (neustartfest)
+# ==========================================
+
+def art_der_vorschau(nachricht):
+    titel = nachricht.embeds[0].title if nachricht.embeds else ""
+    if "Team of the Week" in (titel or ""):
+        return "totw"
+    if "Einsatz-Ranking" in (titel or ""):
+        return "ranking"
+    return None
+
+
+class VorschauKnoepfe(discord.ui.View):
+    def __init__(self, wertung):
+        super().__init__(timeout=None)
+        self.wertung = wertung
+
+    async def interaction_check(self, interaction):
+        if not ist_manager(interaction.user):
+            await interaction.response.send_message("❌ Das dürfen nur Manager.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Veröffentlichen", emoji="✅", style=discord.ButtonStyle.success, custom_id="ww_post")
+    async def veroeffentlichen(self, interaction: discord.Interaction, button):
+        nachricht = interaction.message
+        art = art_der_vorschau(nachricht)
+        ziel = channel_endet_auf(interaction.guild, TOTW_CHANNEL if art == "totw" else RANKING_CHANNEL)
+        if ziel is None:
+            await interaction.response.send_message(
+                f"❌ Channel #{TOTW_CHANNEL if art == 'totw' else RANKING_CHANNEL} nicht gefunden.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        embed = nachricht.embeds[0].copy()
+        embed.title = embed.title.replace("👀 VORSCHAU – ", "")
+        dateien = []
+        if nachricht.attachments:
+            anhang = nachricht.attachments[0]
+            dateien.append(discord.File(io.BytesIO(await anhang.read()), filename=anhang.filename))
+            embed.set_image(url=f"attachment://{anhang.filename}")
+        gepostet = await ziel.send(embed=embed, files=dateien)
+        await nachricht.edit(content=f"✅ Veröffentlicht von {interaction.user.mention}: {gepostet.jump_url}",
+                             view=None, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Neu berechnen", emoji="🔄", style=discord.ButtonStyle.secondary, custom_id="ww_neu")
+    async def neu(self, interaction: discord.Interaction, button):
+        nachricht = interaction.message
+        grenzen = lies_wochen_id(nachricht.embeds[0].footer.text if nachricht.embeds else "")
+        if not grenzen:
+            await interaction.response.send_message("❌ Woche nicht erkannt.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        embed, datei = await self.wertung.baue(art_der_vorschau(nachricht), *grenzen, interaction.guild)
+        await nachricht.edit(embed=embed, attachments=[datei] if datei else [])
+
+    @discord.ui.button(label="Verwerfen", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="ww_weg")
+    async def verwerfen(self, interaction: discord.Interaction, button):
+        await interaction.response.defer()
+        await interaction.message.delete()
+
+
+class Wochenwertung:
+    def __init__(self, bot):
+        self.bot = bot
+        self.speicher = {nr: SpielSpeicher(bot, t["daten_channel"]) for nr, t in TEAMS.items()}
+
+    async def alle_spiele(self, guild):
+        alle = []
+        for nr, sp in self.speicher.items():
+            try:
+                for m in await sp.aktualisieren(guild):
+                    m.setdefault("team", TEAMS[nr]["name"])
+                    alle.append(m)
+            except RuntimeError as fehler:
+                print(f"[Wochenwertung] {fehler}")
+        return alle
+
+    async def baue(self, art, start, ende, guild):
+        alle = await self.alle_spiele(guild)
+        spiele = spiele_der_woche(alle, start, ende)
+        if art == "totw":
+            embed, datei = totw_nachricht(spiele, start, ende)
+        else:
+            embed, datei = ranking_nachricht(alle, spiele, start, ende), None
+        embed.title = "👀 VORSCHAU – " + embed.title
+        return embed, datei
+
+    async def vorschau_posten(self, guild, start, ende):
+        ch = manager_channel(guild)
+        if ch is None:
+            print("[Wochenwertung] Manager-Channel nicht gefunden")
+            return False
+        for art in ("totw", "ranking"):
+            embed, datei = await self.baue(art, start, ende, guild)
+            daten = {"content": "Vorschau – erst mit **Veröffentlichen** sehen es alle.",
+                     "embed": embed, "view": VorschauKnoepfe(self)}
+            if datei:
+                daten["file"] = datei
+            await ch.send(**daten)
+        return True
+
+
+def richte_wochenwertung_ein(bot):
+    """Aus bot.py aufrufen, bevor bot.run(...) kommt."""
+    wertung = Wochenwertung(bot)
+
+    @tasks.loop(time=VORSCHAU_UM)
+    async def sonntag():
+        if datetime.now(BERLIN).weekday() != 6:
+            return
+        start, ende = wochen_grenzen()
+        for guild in bot.guilds:
+            await wertung.vorschau_posten(guild, start, ende)
+
+    @sonntag.error
+    async def fehler(err):
+        print(f"[Wochenwertung] Fehler: {err!r}")
+
+    gestartet = False
+
+    @bot.listen("on_ready")
+    async def starten():
+        nonlocal gestartet
+        if gestartet:
+            return
+        gestartet = True
+        bot.add_view(VorschauKnoepfe(wertung))
+        if not sonntag.is_running():
+            sonntag.start()
+
+    @bot.command(name="wochenwertung")
+    async def wochenwertung(ctx, welche: str = ""):
+        """!wochenwertung = laufende Woche, !wochenwertung vorwoche = letzte Woche (Vorschau in #verwaltung)."""
+        if not ist_manager(ctx.author):
+            await ctx.send("❌ Das dürfen nur Manager.")
+            return
+        start, ende = wochen_grenzen(vorwoche=welche.lower().startswith("vor"))
+        async with ctx.typing():
+            ok = await wertung.vorschau_posten(ctx.guild, start, ende)
+        ch = manager_channel(ctx.guild)
+        if ok and ch and ch.id != ctx.channel.id:
+            await ctx.send(f"✅ Vorschau ist in {ch.mention}.")

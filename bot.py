@@ -7,6 +7,7 @@ import re
 from aufstellung_bild import erstelle_bild
 from ea_statistik import richte_statistik_ein
 from anmeldung import richte_anmeldung_ein
+from wochenwertung import richte_wochenwertung_ein
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -250,11 +251,7 @@ class InternmatchView(discord.ui.View):
 #  Rechtsklick auf die !termin/!internmatch-Nachricht -> Apps -> "Teilnehmer entfernen"
 # ==========================================
 
-def ist_manager(member):
-    rechte = getattr(member, "guild_permissions", None)
-    if rechte and (rechte.manage_messages or rechte.administrator):
-        return True
-    return any("manager" in r.name.lower() for r in getattr(member, "roles", []))
+from bot_hilfen import ist_manager  # noqa: E402  (Manager-Prüfung, auch für andere Module)
 
 
 def embed_bauer_fuer(nachricht):
@@ -581,6 +578,9 @@ richte_statistik_ein(bot)
 
 # SYSTEM 5: ANMELDUNG NEUER MITGLIEDER (siehe anmeldung.py)
 richte_anmeldung_ein(bot)
+
+# SYSTEM 6: TEAM OF THE WEEK + EINSATZ-RANKING (siehe wochenwertung.py)
+richte_wochenwertung_ein(bot)
 
 # ZIEHT DAS TOKEN SICHER AUS DEN RENDER-ENVIRONMENT-EINSTELLUNGEN
 TOKEN = os.getenv("DISCORD_TOKEN")
