@@ -33,7 +33,16 @@ POSITIONS = [
 
 # Die Anmelde-Listen werden NUR in der Nachricht selbst gespeichert (Mention + Position).
 # So funktionieren die Knöpfe auch nach einem Neustart des Bots weiter.
-EINTRAG_MUSTER = re.compile(r"^\d+\.\s+(?:<@!?(\d+)>|\*\*(.+?)\*\*)\s+\(([^()]*)\)\s*$")
+# Formate einer Zeile: "1. **[Name](https://discord.com/users/ID)** (POS)"  (aktuell)
+#                       "1. <@ID> (POS)"  und  "1. **Name** (POS)"   (ältere Nachrichten)
+EINTRAG_MUSTER = re.compile(
+    r"^\d+\.\s+(?:\*\*\[(?P<lname>.+?)\]\(https://discord\.com/users/(?P<lid>\d+)\)\*\*"
+    r"|<@!?(?P<mid>\d+)>|\*\*(?P<bname>.+?)\*\*)\s+\((?P<pos>[^()]*)\)\s*$")
+
+
+def sauberer_name(name):
+    """Zeichen raus, die Fett/Link-Formatierung kaputt machen würden."""
+    return re.sub(r"[*\[\]`]", "", name or "").strip() or "?"
 
 
 def lies_teilnehmer(nachricht):
@@ -44,16 +53,36 @@ def lies_teilnehmer(nachricht):
     for zeile in (nachricht.embeds[0].fields[0].value or "").splitlines():
         t = EINTRAG_MUSTER.match(zeile.strip())
         if t:
-            teilnehmer.append({"id": int(t[1]) if t[1] else None, "name": t[2], "pos": t[3]})
+            uid = t["lid"] or t["mid"]
+            teilnehmer.append({"id": int(uid) if uid else None, "name": t["lname"] or t["bname"], "pos": t["pos"]})
     return teilnehmer
 
 
 def teilnehmer_text(teilnehmer):
     zeilen = []
     for i, t in enumerate(teilnehmer, start=1):
-        wer = f"<@{t['id']}>" if t["id"] else f"**{t['name']}**"
+        wer = anzeige(t)
         zeilen.append(f"{i}. {wer} ({t['pos']})")
     return "\n".join(zeilen)
+
+
+def anzeige(t):
+    """Name immer als Text (Mentions zeigt Discord nicht an, wenn die Person nicht geladen ist)."""
+    if t["id"] and t["name"]:
+        return f"**[{sauberer_name(t['name'])}](https://discord.com/users/{t['id']})**"
+    if t["id"]:
+        return f"<@{t['id']}>"
+    return f"**{t['name']}**"
+
+
+def namen_auffrischen(teilnehmer, guild):
+    """Ältere Einträge, die nur eine ID haben, bekommen ihren Namen (falls noch auf dem Server)."""
+    for t in teilnehmer:
+        if t["id"] and not t["name"] and guild is not None:
+            m = guild.get_member(t["id"])
+            if m:
+                t["name"] = m.display_name
+    return teilnehmer
 
 
 def ist_person(eintrag, user):
@@ -80,7 +109,8 @@ class PositionSelect(discord.ui.Select):
         gewaehlte_pos = self.values[0]
         # Frisch laden, damit gleichzeitige Anmeldungen nicht verloren gehen
         nachricht = await self.nachricht.channel.fetch_message(self.nachricht.id)
-        teilnehmer = [t for t in lies_teilnehmer(nachricht) if not ist_person(t, interaction.user)]
+        teilnehmer = [t for t in namen_auffrischen(lies_teilnehmer(nachricht), interaction.guild)
+                      if not ist_person(t, interaction.user)]
         teilnehmer.append({"id": interaction.user.id, "name": interaction.user.display_name, "pos": gewaehlte_pos})
         await nachricht.edit(embed=self.embed_bauer(nachricht, teilnehmer))
         await interaction.response.edit_message(content=f"✅ Du hast dich als **{gewaehlte_pos}** eingetragen!", view=None)
@@ -88,7 +118,7 @@ class PositionSelect(discord.ui.Select):
 
 async def anmeldung_abmelden(interaction, embed_bauer):
     nachricht = interaction.message
-    teilnehmer = lies_teilnehmer(nachricht)
+    teilnehmer = namen_auffrischen(lies_teilnehmer(nachricht), interaction.guild)
     rest = [t for t in teilnehmer if not ist_person(t, interaction.user)]
     if len(rest) == len(teilnehmer):
         await interaction.response.send_message("Du warst gar nicht angemeldet!", ephemeral=True)
@@ -176,8 +206,8 @@ class InternmatchView(discord.ui.View):
         toepfe = {"TW": [], "Verteidigung": [], "Mittelfeld": [], "Sturm": []}
 
         # Sortierung in die strategischen Töpfe
-        for t in teilnehmer:
-            spieler = {"name": f"<@{t['id']}>" if t["id"] else f"**{t['name']}**", "pos": t["pos"]}
+        for t in namen_auffrischen(teilnehmer, interaction.guild):
+            spieler = {"name": anzeige(t), "pos": t["pos"]}
             pos = t["pos"]
             if pos == "TW":
                 toepfe["TW"].append(spieler)
@@ -255,7 +285,9 @@ class EntfernenSelect(discord.ui.Select):
         bauer = embed_bauer_fuer(nachricht)
         alt = lies_teilnehmer(nachricht)  # frisch geladen, falls sich inzwischen jemand eingetragen hat
         weg = [self.teilnehmer[int(v)] for v in self.values]
-        rest = [t for t in alt if t not in weg]
+        weg_ids = {t["id"] for t in weg if t["id"]}
+        rest = [t for t in alt if t not in weg and (t["id"] is None or t["id"] not in weg_ids)]
+        namen_auffrischen(rest, interaction.guild)
         await nachricht.edit(embed=bauer(nachricht, rest))
         await interaction.response.edit_message(content=f"✅ {len(alt) - len(rest)} Eintrag/Einträge entfernt.", view=None)
 
