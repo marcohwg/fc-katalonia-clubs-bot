@@ -8,6 +8,7 @@ from aufstellung_bild import erstelle_bild
 from ea_statistik import richte_statistik_ein
 from anmeldung import richte_anmeldung_ein
 from wochenwertung import richte_wochenwertung_ein
+from karten import richte_karten_ein
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -581,6 +582,9 @@ richte_anmeldung_ein(bot)
 
 # SYSTEM 6: TEAM OF THE WEEK + EINSATZ-RANKING (siehe wochenwertung.py)
 richte_wochenwertung_ein(bot)
+
+# SYSTEM 7: SPIELERKARTEN IM FORUM (siehe karten.py)
+richte_karten_ein(bot)
 
 # ZIEHT DAS TOKEN SICHER AUS DEN RENDER-ENVIRONMENT-EINSTELLUNGEN
 TOKEN = os.getenv("DISCORD_TOKEN")

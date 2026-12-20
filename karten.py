@@ -1,0 +1,228 @@
+"""Spielerkarten im Forum: /karte macht aus einem KI-Bild eine Karte mit Rahmen je nach Level.
+
+/karte spieler:<PSN> bild:<Datei> position:<TW|ABW|MF|ST> [name:<Anzeigename>]   (nur Manager)
+  -> Karte wird im Forum gepostet (Titel = Name, Tag = Position). Gibt es schon eine Karte
+     für den PSN-Namen, wird sie ersetzt statt doppelt gepostet.
+Sonntag 20:30 (und mit !karten) werden alle Karten neu berechnet: neue Spielzahlen, und bei
+einem Level-Aufstieg bekommt die Karte den neuen Rahmen + eine Glückwunsch-Nachricht.
+
+Das Originalbild liegt als Kopie im versteckten Channel #statistik-daten ("Kartenfoto"),
+damit der Bot die Karte später neu rahmen kann. -> Diese Nachrichten nicht löschen.
+"""
+
+import io
+import re
+from datetime import time
+from zoneinfo import ZoneInfo
+
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+from bot_hilfen import ist_manager
+from karte_bild import RARITAETEN, karte_bild
+from wochenwertung import LEVEL, Wochenwertung, level_fuer
+
+BERLIN = ZoneInfo("Europe/Berlin")
+POSITIONEN = ["TW", "ABW", "MF", "ST"]
+INFO_MUSTER = re.compile(r"PSN: `(?P<psn>[^`]+)`.*?Foto: (?P<foto>\d+)", re.S)
+
+
+def karten_forum(guild):
+    """Das Forum, dessen Tags die Positionen enthalten (TW, ABW, MF, ST)."""
+    for forum in getattr(guild, "forums", []):
+        namen = " ".join(t.name.upper() for t in forum.available_tags)
+        if all(p in namen for p in POSITIONEN):
+            return forum
+    return None
+
+
+def tag_fuer(forum, position):
+    for tag in forum.available_tags:
+        teile = tag.name.upper().split()
+        if teile and teile[-1] == position:
+            return tag
+    return None
+
+
+def info_text(psn, level, foto_id):
+    titel = LEVEL[level - 1][1]
+    return (f"🎴 **Level {level} – {titel}** · Rarität **{RARITAETEN[level][0].title()}**\n"
+            f"-# PSN: `{psn}` · Foto: {foto_id}")
+
+
+def spieler_summen(alle, psn):
+    spiele = tore = vorlagen = 0
+    for m in alle:
+        for p in m["spieler"]:
+            if p["name"].lower() == psn.lower():
+                spiele += 1
+                tore += p.get("tore", 0)
+                vorlagen += p.get("vorlagen", 0)
+    return spiele, tore, vorlagen
+
+
+class Karten:
+    def __init__(self, bot):
+        self.bot = bot
+        self.wertung = Wochenwertung(bot)
+
+    def archiv(self, guild):
+        return self.wertung.speicher["1"].channel(guild)
+
+    async def alle_karten(self, forum):
+        """(thread, psn, foto_id, level) für jede Karte im Forum."""
+        threads = list(forum.threads)
+        async for t in forum.archived_threads(limit=None):
+            threads.append(t)
+        karten = []
+        for t in threads:
+            try:
+                start = t.starter_message or await t.fetch_message(t.id)
+            except discord.HTTPException:
+                continue
+            if start.author.id != self.bot.user.id:
+                continue
+            treffer = INFO_MUSTER.search(start.content or "")
+            if treffer:
+                lvl = re.search(r"Level (\d+)", start.content)
+                karten.append((t, start, treffer["psn"], int(treffer["foto"]), int(lvl[1]) if lvl else 1))
+        return karten
+
+    async def foto_laden(self, guild, foto_id):
+        archiv = self.archiv(guild)
+        nachricht = await archiv.fetch_message(foto_id)
+        return await nachricht.attachments[0].read()
+
+    async def karte_rendern(self, foto, anzeigename, psn, position, alle):
+        spiele, tore, vorlagen = spieler_summen(alle, psn)
+        level, titel = level_fuer(spiele)
+        datei = discord.File(karte_bild(foto, anzeigename, position, level, titel, spiele, tore, vorlagen),
+                             filename="karte.jpg")
+        return datei, level
+
+    async def alle_aktualisieren(self, guild):
+        """Spielzahlen auf allen Karten erneuern; bei Level-Aufstieg neuer Rahmen + Glückwunsch."""
+        forum = karten_forum(guild)
+        if forum is None:
+            return 0, 0
+        alle = await self.wertung.alle_spiele(guild)
+        neu, aufstiege = 0, 0
+        for thread, start, psn, foto_id, alt_level in await self.alle_karten(forum):
+            try:
+                foto = await self.foto_laden(guild, foto_id)
+            except Exception as fehler:
+                print(f"[Karten] Foto für {psn} fehlt: {fehler!r}")
+                continue
+            position = next((tg.name.upper().split()[-1] for tg in thread.applied_tags
+                             if tg.name.upper().split()[-1] in POSITIONEN), "MF")
+            datei, level = await self.karte_rendern(foto, thread.name, psn, position, alle)
+            await start.edit(content=info_text(psn, level, foto_id), attachments=[datei])
+            neu += 1
+            if level > alt_level:
+                aufstiege += 1
+                rar = RARITAETEN[level][0].title()
+                await thread.send(f"⬆️ **Level-Aufstieg!** {thread.name} ist jetzt **Level {level} – "
+                                  f"{LEVEL[level - 1][1]}** und hat eine **{rar}-Karte** 🔥")
+        return neu, aufstiege
+
+
+def richte_karten_ein(bot):
+    """Aus bot.py aufrufen, bevor bot.run(...) kommt."""
+    karten = Karten(bot)
+
+    async def psn_vorschlaege(interaction: discord.Interaction, eingabe: str):
+        try:
+            alle = await karten.wertung.alle_spiele(interaction.guild)
+        except Exception:
+            return []
+        zaehler = {}
+        for m in alle:
+            for p in m["spieler"]:
+                zaehler[p["name"]] = zaehler.get(p["name"], 0) + 1
+        namen = sorted((n for n in zaehler if eingabe.lower() in n.lower()), key=lambda n: (-zaehler[n], n.lower()))
+        return [app_commands.Choice(name=f"{n} ({zaehler[n]} Spiele)", value=n) for n in namen[:25]]
+
+    @bot.tree.command(name="karte", description="Spielerkarte aus einem KI-Bild erstellen (nur Manager)")
+    @app_commands.describe(spieler="PSN-Name des Spielers", bild="Das KI-Bild (hochkant am besten)",
+                           position="Position für den Tag im Forum",
+                           name="Name auf der Karte (sonst der PSN-Name)")
+    @app_commands.choices(position=[app_commands.Choice(name=p, value=p) for p in POSITIONEN])
+    @app_commands.autocomplete(spieler=psn_vorschlaege)
+    async def karte(interaction: discord.Interaction, spieler: str, bild: discord.Attachment,
+                    position: app_commands.Choice[str], name: str = None):
+        if not ist_manager(interaction.user):
+            await interaction.response.send_message("❌ Das dürfen nur Manager.", ephemeral=True)
+            return
+        if not (bild.content_type or "").startswith("image/"):
+            await interaction.response.send_message("❌ Bitte ein Bild anhängen (JPG oder PNG).", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        forum = karten_forum(guild)
+        archiv = karten.archiv(guild)
+        if forum is None:
+            await interaction.followup.send("❌ Kein Forum mit den Tags TW, ABW, MF, ST gefunden.", ephemeral=True)
+            return
+        if archiv is None:
+            await interaction.followup.send("❌ Channel #statistik-daten nicht gefunden.", ephemeral=True)
+            return
+        foto = await bild.read()
+        anzeigename = (name or spieler).strip()[:40]
+        # Original sichern (damit der Bot später neu rahmen kann)
+        gesichert = await archiv.send(f"Kartenfoto PSN: `{spieler}`",
+                                      file=discord.File(io.BytesIO(foto), filename=f"foto{_endung(bild)}"))
+        alle = await karten.wertung.alle_spiele(guild)
+        datei, level = await karten.karte_rendern(foto, anzeigename, spieler, position.value, alle)
+        tag = tag_fuer(forum, position.value)
+        inhalt = info_text(spieler, level, gesichert.id)
+
+        vorhanden = next((k for k in await karten.alle_karten(forum) if k[2].lower() == spieler.lower()), None)
+        if vorhanden:
+            thread, start = vorhanden[0], vorhanden[1]
+            await start.edit(content=inhalt, attachments=[datei])
+            await thread.edit(name=anzeigename, applied_tags=[tag] if tag else [], archived=False)
+            await interaction.followup.send(f"✅ Karte von **{anzeigename}** ersetzt: {thread.jump_url}", ephemeral=True)
+            return
+        ergebnis = await forum.create_thread(name=anzeigename, content=inhalt, file=datei,
+                                             applied_tags=[tag] if tag else [])
+        await interaction.followup.send(
+            f"✅ Karte erstellt: {ergebnis.thread.jump_url} – Level {level}, {RARITAETEN[level][0].title()}",
+            ephemeral=True)
+
+    @tasks.loop(time=time(20, 30, tzinfo=BERLIN))
+    async def sonntags_aktualisieren():
+        from datetime import datetime
+        if datetime.now(BERLIN).weekday() != 6:
+            return
+        for guild in bot.guilds:
+            neu, auf = await karten.alle_aktualisieren(guild)
+            print(f"[Karten] {neu} Karten aktualisiert, {auf} Level-Aufstiege")
+
+    @sonntags_aktualisieren.error
+    async def fehler(err):
+        print(f"[Karten] Fehler: {err!r}")
+
+    gestartet = False
+
+    @bot.listen("on_ready")
+    async def starten():
+        nonlocal gestartet
+        if not gestartet:
+            gestartet = True
+            sonntags_aktualisieren.start()
+
+    @bot.command(name="karten")
+    async def karten_befehl(ctx):
+        """!karten – alle Karten im Forum sofort aktualisieren (nur Manager)."""
+        if not ist_manager(ctx.author):
+            await ctx.send("❌ Das dürfen nur Manager.")
+            return
+        async with ctx.typing():
+            neu, auf = await karten.alle_aktualisieren(ctx.guild)
+        await ctx.send(f"✅ {neu} Karten aktualisiert, {auf} Level-Aufstiege.")
+
+
+def _endung(anhang):
+    t = re.search(r"\.(png|jpe?g|webp)$", anhang.filename or "", re.I)
+    return "." + t[1].lower() if t else ".png"
