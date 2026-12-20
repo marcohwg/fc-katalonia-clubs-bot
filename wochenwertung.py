@@ -32,7 +32,9 @@ VORSCHAU_UM = time(20, 15, tzinfo=BERLIN)
 MIN_SPIELE = 3
 
 # Katalonia-Punkte: Tor je nach Position, Rest für alle gleich
-TOR_PUNKTE = {"TW": 8, "ABW": 6, "MF": 5, "ST": 4}
+TOR_PUNKTE = {"TW": 8, "ABW": 5, "MF": 3, "ST": 2}
+PARADEN_JE = 2              # TW: 1 Punkt je 2 Paraden
+ZWEIKAEMPFE_JE = {"ABW": 2}  # ABW: 1 Punkt je 2 gewonnene Zweikämpfe, alle anderen je 3
 WEISSE_WESTE = {"TW": 4, "ABW": 4, "MF": 1, "ST": 0}
 
 # 3-5-2: Plätze im Bild (x, y wie bei !aufstellung: x 0 = links, y 0 = vorne)
@@ -65,9 +67,9 @@ def punkte_aufgeschluesselt(p, spiel):
         "Tore": p.get("tore", 0) * TOR_PUNKTE.get(pos, 4),
         "Vorlagen": p.get("vorlagen", 0) * 3,
         "Weiße Weste": WEISSE_WESTE.get(pos, 0) if spiel["gegentore"] == 0 else 0,
-        "Paraden": p.get("paraden", 0) // 3 if pos == "TW" else 0,
+        "Paraden": p.get("paraden", 0) // PARADEN_JE if pos == "TW" else 0,
         "Gegentore": -(spiel["gegentore"] // 2) if pos in ("TW", "ABW") else 0,
-        "Zweikämpfe": p.get("zk_gewonnen", 0) // 3,
+        "Zweikämpfe": p.get("zk_gewonnen", 0) // ZWEIKAEMPFE_JE.get(pos, 3),
         "Passquote": 1 if versucht >= 15 and angekommen / versucht >= 0.85 else 0,
         "Rote Karten": -3 * p.get("rot", 0),
     }
@@ -338,9 +340,9 @@ def punkte_karte(name, spiele, start, ende):
                             f" ({p.get('pos', '?')}{', ' + extra if extra else ''}) → **{sum(teile.values())}**")
     titel = "Spiele" if len(eigene) <= 12 else f"Letzte 12 von {len(eigene)} Spielen"
     embed.add_field(name=titel, value="\n".join(spiel_zeilen)[:1024], inline=True)
-    embed.set_footer(text="Tor: TW 8 · ABW 6 · MF 5 · ST 4 | Vorlage 3 | Sieg 2 · Unentsch. 1 | Gespielt 1 | "
-                          "Weiße Weste TW/ABW 4, MF 1 | je 3 Paraden 1 | je 2 Gegentore −1 (TW/ABW) | "
-                          "je 3 Zweikämpfe 1 | Passquote ≥85 % 1 | Rot −3")
+    embed.set_footer(text="Tor: TW 8 · ABW 5 · MF 3 · ST 2 | Vorlage 3 | Sieg 2 · Unentsch. 1 | Gespielt 1 | "
+                          "Weiße Weste TW/ABW 4, MF 1 | TW: je 2 Paraden 1 | je 2 Gegentore −1 (TW/ABW) | "
+                          "Zweikämpfe: ABW je 2 → 1, sonst je 3 → 1 | Passquote ≥85 % 1 | Rot −3")
     return embed
 
 
