@@ -158,3 +158,68 @@ def karte_bild(foto_bytes, name, position, level, titel, spiele, tore=None, vorl
     hintergrund.save(puffer, "JPEG", quality=92)   # Foto-Karte: JPEG ist viel kleiner als PNG
     puffer.seek(0)
     return puffer
+
+
+# ==========================================
+#  KADER-ÜBERSICHT (alle Karten nach Position)
+# ==========================================
+
+def kader_bild(karten, datum_text):
+    """karten: Liste (position, level, name, karten_jpg_bytes). Gibt JPEG (BytesIO) zurück."""
+    import bericht_bild as bb
+    from aufstellung_bild import GOLD, GOLD_DUNKEL, GOLD_HELL, NAVY, NAVY_HELL, gold_text
+
+    s = 2
+    breite = 1400
+    pro_reihe = 6
+    abstand = 18
+    kb = (breite - 2 * 60 - (pro_reihe - 1) * abstand) // pro_reihe      # Kartenbreite
+    kh = int(kb * H / B)
+    gruppen = [(p, sorted((k for k in karten if k[0] == p), key=lambda k: (-k[1], k[2].lower())))
+               for p in ("TW", "ABW", "MF", "ST")]
+    gruppen = [(p, g) for p, g in gruppen if g]
+
+    hoehe = 300
+    for _, g in gruppen:
+        reihen = (len(g) + pro_reihe - 1) // pro_reihe
+        hoehe += 90 + reihen * (kh + abstand) + 20
+    hoehe += 80
+
+    bild = bb._hintergrund(breite * s, hoehe * s)
+    d = ImageDraw.Draw(bild)
+    wappen_einfuegen(bild, (150 * s, 150 * s), 190 * s)
+    gold_text(bild, (760 * s, 115 * s), "KADER", schrift(SCHRIFT_TITEL, 96 * s))
+    bb._pill(d, (760 * s, 215 * s), f"{len(karten)} SPIELER  ·  STAND {datum_text}",
+             schrift(SCHRIFT_NAME, 30 * s), NAVY, outline=GOLD, textfarbe=GOLD_HELL, pad=(28, 9))
+
+    y = 300
+    for pos, g in gruppen:
+        # Abschnitts-Überschrift
+        d.rounded_rectangle([60 * s, (y + 10) * s, (breite - 60) * s, (y + 70) * s], radius=14 * s,
+                            fill=NAVY_HELL + (235,), outline=GOLD_DUNKEL, width=3 * s)
+        d.text((90 * s, (y + 40) * s), f"{POS_NAME[pos]}", font=schrift(SCHRIFT_TITEL, 38 * s), fill=GOLD_HELL,
+               anchor="lm")
+        d.text(((breite - 90) * s, (y + 40) * s), f"{len(g)} {'SPIELER' if len(g) != 1 else 'SPIELER'}",
+               font=schrift(SCHRIFT_NAME, 26 * s), fill=GOLD, anchor="rm")
+        y += 90
+        for i, (_, level, name, daten) in enumerate(g):
+            reihe, spalte = divmod(i, pro_reihe)
+            x = 60 + spalte * (kb + abstand)
+            yy = y + reihe * (kh + abstand)
+            try:
+                karte = Image.open(io.BytesIO(daten)).convert("RGB").resize((kb * s, kh * s), Image.LANCZOS)
+                bild.paste(karte, (x * s, yy * s))
+            except Exception:
+                d.rounded_rectangle([x * s, yy * s, (x + kb) * s, (yy + kh) * s], radius=14 * s, fill=NAVY_HELL)
+                d.text(((x + kb / 2) * s, (yy + kh / 2) * s), name, font=schrift(SCHRIFT_NAME, 24 * s),
+                       fill=(255, 255, 255), anchor="mm")
+        y += ((len(g) + pro_reihe - 1) // pro_reihe) * (kh + abstand) + 20
+
+    d.text((breite / 2 * s, (hoehe - 45) * s), "FC KATALONIA  ·  KARTEN WERDEN JEDEN SONNTAG AKTUALISIERT",
+           font=schrift(SCHRIFT_TITEL, 20 * s), fill=GOLD_DUNKEL, anchor="mm")
+    bb._rahmen(bild)
+    fertig = bild.convert("RGB").resize((breite, hoehe), Image.LANCZOS)
+    puffer = io.BytesIO()
+    fertig.save(puffer, "JPEG", quality=90)
+    puffer.seek(0)
+    return puffer

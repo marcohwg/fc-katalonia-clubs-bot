@@ -6,6 +6,9 @@
 Sonntag 20:30 (und mit !karten) werden alle Karten neu berechnet: neue Spielzahlen, und bei
 einem Level-Aufstieg bekommt die Karte den neuen Rahmen + eine Glückwunsch-Nachricht.
 
+Ganz oben im Forum hängt ein angehefteter Beitrag "📋 KADER-ÜBERSICHT" mit allen Karten nach
+Position (wird nach jeder neuen Karte und sonntags neu gebaut, !kader baut ihn sofort).
+
 Das Originalbild liegt als Kopie im versteckten Channel #statistik-daten ("Kartenfoto"),
 damit der Bot die Karte später neu rahmen kann. -> Diese Nachrichten nicht löschen.
 """
@@ -20,11 +23,13 @@ from discord import app_commands
 from discord.ext import tasks
 
 from bot_hilfen import ist_manager
-from karte_bild import RARITAETEN, karte_bild
+from karte_bild import RARITAETEN, kader_bild, karte_bild
 from wochenwertung import LEVEL, Wochenwertung, level_fuer
 
 BERLIN = ZoneInfo("Europe/Berlin")
 POSITIONEN = ["TW", "ABW", "MF", "ST"]
+UEBERSICHT_MARKE = "📋 KADER-ÜBERSICHT"
+UEBERSICHT_TAG = "📋 Übersicht"
 INFO_MUSTER = re.compile(r"PSN: `(?P<psn>[^`]+)`.*?Foto: (?P<foto>\d+)", re.S)
 
 
@@ -101,6 +106,55 @@ class Karten:
                              filename="karte.jpg")
         return datei, level
 
+    async def kader_aktualisieren(self, guild):
+        """Baut das Übersichtsbild (alle Karten nach Position) und hält es als angehefteten Beitrag oben."""
+        from datetime import datetime
+        forum = karten_forum(guild)
+        if forum is None:
+            return False
+        eintraege, uebersicht = [], None
+        threads = list(forum.threads)
+        async for t in forum.archived_threads(limit=None):
+            threads.append(t)
+        for t in threads:
+            try:
+                start = t.starter_message or await t.fetch_message(t.id)
+            except discord.HTTPException:
+                continue
+            if start.author.id != self.bot.user.id:
+                continue
+            if UEBERSICHT_MARKE in (start.content or ""):
+                uebersicht = (t, start)
+                continue
+            if not INFO_MUSTER.search(start.content or "") or not start.attachments:
+                continue
+            position = next((tg.name.upper().split()[-1] for tg in t.applied_tags
+                             if tg.name.upper().split()[-1] in POSITIONEN), "MF")
+            lvl = re.search(r"Level (\d+)", start.content)
+            eintraege.append((position, int(lvl[1]) if lvl else 1, t.name, await start.attachments[0].read()))
+        if not eintraege:
+            return False
+        datei = discord.File(kader_bild(eintraege, datetime.now(BERLIN).strftime("%d.%m.%Y")), filename="kader.jpg")
+        inhalt = (f"{UEBERSICHT_MARKE}\nAlle Spielerkarten nach Position – oben nach Level sortiert.\n"
+                  "Einzelne Positionen: oben auf 🧤 TW · 🛡️ ABW · 🔄 MF · 🎯 ST tippen.")
+        if uebersicht:
+            thread, start = uebersicht
+            await start.edit(content=inhalt, attachments=[datei])
+        else:
+            tag = next((t for t in forum.available_tags if t.name == UEBERSICHT_TAG), None)
+            if tag is None and len(forum.available_tags) < 20:
+                await forum.edit(available_tags=list(forum.available_tags) + [discord.ForumTag(name=UEBERSICHT_TAG)])
+                forum = guild.get_channel(forum.id) or forum
+                tag = next((t for t in forum.available_tags if t.name == UEBERSICHT_TAG), None)
+            ergebnis = await forum.create_thread(name="📋 KADER-ÜBERSICHT", content=inhalt, file=datei,
+                                                 applied_tags=[tag] if tag else [])
+            thread = ergebnis.thread
+        try:
+            await thread.edit(pinned=True, archived=False)
+        except discord.HTTPException as fehler:
+            print(f"[Karten] Anheften fehlgeschlagen: {fehler!r}")
+        return True
+
     async def alle_aktualisieren(self, guild):
         """Spielzahlen auf allen Karten erneuern; bei Level-Aufstieg neuer Rahmen + Glückwunsch."""
         forum = karten_forum(guild)
@@ -124,6 +178,8 @@ class Karten:
                 rar = RARITAETEN[level][0].title()
                 await thread.send(f"⬆️ **Level-Aufstieg!** {thread.name} ist jetzt **Level {level} – "
                                   f"{LEVEL[level - 1][1]}** und hat eine **{rar}-Karte** 🔥")
+        if neu:
+            await self.kader_aktualisieren(guild)
         return neu, aufstiege
 
 
@@ -183,12 +239,14 @@ def richte_karten_ein(bot):
             await start.edit(content=inhalt, attachments=[datei])
             await thread.edit(name=anzeigename, applied_tags=[tag] if tag else [], archived=False)
             await interaction.followup.send(f"✅ Karte von **{anzeigename}** ersetzt: {thread.jump_url}", ephemeral=True)
+            await karten.kader_aktualisieren(guild)
             return
         ergebnis = await forum.create_thread(name=anzeigename, content=inhalt, file=datei,
                                              applied_tags=[tag] if tag else [])
         await interaction.followup.send(
             f"✅ Karte erstellt: {ergebnis.thread.jump_url} – Level {level}, {RARITAETEN[level][0].title()}",
             ephemeral=True)
+        await karten.kader_aktualisieren(guild)
 
     @tasks.loop(time=time(20, 30, tzinfo=BERLIN))
     async def sonntags_aktualisieren():
@@ -220,7 +278,17 @@ def richte_karten_ein(bot):
             return
         async with ctx.typing():
             neu, auf = await karten.alle_aktualisieren(ctx.guild)
-        await ctx.send(f"✅ {neu} Karten aktualisiert, {auf} Level-Aufstiege.")
+        await ctx.send(f"✅ {neu} Karten aktualisiert, {auf} Level-Aufstiege. Kader-Übersicht ist neu.")
+
+    @bot.command(name="kader")
+    async def kader_befehl(ctx):
+        """!kader – nur die Kader-Übersicht im Forum neu bauen (nur Manager)."""
+        if not ist_manager(ctx.author):
+            await ctx.send("❌ Das dürfen nur Manager.")
+            return
+        async with ctx.typing():
+            ok = await karten.kader_aktualisieren(ctx.guild)
+        await ctx.send("✅ Kader-Übersicht aktualisiert." if ok else "❌ Noch keine Karten im Forum.")
 
 
 def _endung(anhang):
