@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0B1226">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Katalonia">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-192.png">
+<title>Katalonia Hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Oswald:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--hg:#0B1226;--panel:#141D3A;--tief:#0E1630;--rand:#2A365C;--gold:#E8C77A;--hellgold:#F6DFA4;--text:#EEF0F6;--grau:#A9B0C6;--grau2:#C4CADB;--rot:#FF8A98;--blau:#8FB2FF;--gruen:#7BE0A6}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--hg);color:var(--text);font-family:Inter,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+button{font-family:inherit;cursor:pointer}
+a{color:var(--gold);text-decoration:none}
+#app{max-width:520px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column}
+header.kopf{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(18px + env(safe-area-inset-top)) 18px 10px}
+h1{margin:0;font-family:Cinzel,serif;font-weight:900;font-size:24px;color:var(--gold);letter-spacing:1px}
+main{flex:1;padding:0 16px 110px;display:flex;flex-direction:column;gap:12px}
+.panel{border-radius:18px;background:var(--panel);border:1px solid var(--rand);padding:14px;display:flex;flex-direction:column;gap:10px}
+.ueber{margin:0;font-family:Oswald,sans-serif;font-weight:600;font-size:13px;letter-spacing:1.5px;color:var(--gold)}
+.team{font-size:12px;font-weight:600;letter-spacing:1px}
+.titel{font-family:Oswald,sans-serif;font-weight:600;font-size:20px;line-height:1.25;white-space:pre-wrap;word-break:break-word}
+.klein{font-size:12px;color:var(--grau)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;padding:4px 8px;border-radius:8px;background:var(--tief);border:1px solid var(--rand);color:var(--grau2)}
+.pos{width:calc(25% - 5px);height:40px;border-radius:10px;font-family:Oswald,sans-serif;font-size:15px;border:1px solid var(--rand);background:var(--tief);color:var(--text)}
+.zeile{display:flex;gap:8px}
+.knopf{flex:1;height:46px;border-radius:12px;font-size:15px;font-weight:600;border:1px solid var(--rand);background:transparent;color:var(--grau2)}
+.knopf.gold{background:var(--gold);color:#1A1405;border-color:var(--gold);font-family:Oswald,sans-serif;font-size:17px}
+.knopf.weg{border-color:#5A2A36;color:var(--rot)}
+.dabei{height:42px;border-radius:12px;background:#123425;border:1px solid #2E8B5A;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:var(--gruen)}
+.liste{border-top:1px solid var(--rand);padding-top:10px;display:flex;flex-direction:column;gap:6px}
+.liste div{display:flex;justify-content:space-between;font-size:14px}
+.liste b{font-family:Oswald,sans-serif;font-weight:500;color:var(--gold)}
+.filter{display:flex;gap:8px;padding:0 16px 10px}
+.pille{height:34px;padding:0 14px;border-radius:17px;font-size:13px;font-weight:600;border:1px solid var(--rand);background:var(--tief);color:var(--grau2)}
+.pille.an{border-color:var(--gold);background:#3A3018;color:var(--hellgold)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;border-top:1px solid var(--rand);background:var(--tief);padding:8px 6px calc(10px + env(safe-area-inset-bottom))}
+nav div{display:flex;justify-content:space-around;width:100%;max-width:520px}
+nav button{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:60px;padding:6px 0;border:0;background:none;color:var(--grau);font-size:11px}
+nav button.an{color:var(--gold);font-weight:600}
+input,textarea{width:100%;border-radius:12px;border:1px solid var(--rand);background:var(--tief);color:var(--text);padding:12px 14px;font-size:16px;font-family:inherit}
+textarea{min-height:90px;resize:vertical}
+.leer{text-align:center;color:var(--grau);padding:30px 10px}
+.toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#1F2A50;border:1px solid var(--rand);padding:10px 16px;border-radius:12px;font-size:14px;z-index:9;max-width:90vw}
+.start{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:repeating-linear-gradient(135deg,rgba(200,40,60,.10) 0 46px,rgba(45,100,210,.10) 46px 92px)}
+.start img{width:110px;height:110px;object-fit:contain}
+.discord{height:54px;padding:0 24px;border-radius:14px;border:0;background:#5865F2;color:#fff;font-size:17px;font-weight:600;display:flex;align-items:center;gap:10px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const ICONS={Home:'<path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',Spieltage:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',Kader:'<rect x="4" y="3" width="11" height="15" rx="2"/><path d="M9 21h9a2 2 0 0 0 2-2V8"/>',Statistik:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',Profil:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'};
+const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu:false,laedt:false};
+const app=document.getElementById('app');
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
+async function api(pfad,daten){
+  const r=await fetch(pfad,daten?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(daten)}:{});
+  if(r.status===401){S.ich=null;zeichnen();throw new Error('Bitte neu anmelden')}
+  if(!r.ok)throw new Error((await r.text())||'Fehler');
+  return r.json();
+}
+const gruppe={TW:'TW',IV:'ABW',AV:'ABW',ZDM:'MF',ZM:'MF',ZOM:'MF','Flügel':'ST',ST:'ST'};
+function meinEintrag(t){return t.teilnehmer.find(x=>x.id===S.ich.id)}
+
+function terminKarte(t){
+  const mein=meinEintrag(t), waehlt=S.waehlt===t.id, offen=S.offen===t.id&&!waehlt;
+  const z={TW:0,ABW:0,MF:0,ST:0};t.teilnehmer.forEach(x=>{if(gruppe[x.pos])z[gruppe[x.pos]]++});
+  const farbe=t.team==='2'?'var(--blau)':'var(--rot)';
+  let h=`<article class="panel" style="border-color:${mein?'#2E8B5A':waehlt?'var(--gold)':'var(--rand)'}">
+    <div style="display:flex;justify-content:space-between;gap:10px">
+      <div style="min-width:0"><div class="team" style="color:${farbe}">FC KATALONIA${t.team==='2'?' 2':''}${t.art==='intern'?' · INTERN':''}</div>
+      <div class="titel">${esc(t.info)}</div></div>
+      <div style="text-align:right;flex:none"><div style="font-family:Oswald,sans-serif;font-size:22px;color:var(--gold)">${t.teilnehmer.length}/11</div><div class="klein">dabei</div></div>
+    </div>
+    <div class="chips">${Object.entries(z).map(([k,v])=>`<span class="chip">${k} ${v}</span>`).join('')}</div>`;
+  if(offen) h+=`<div class="liste">${t.teilnehmer.length?t.teilnehmer.map(x=>`<div><span>${esc(x.name)}${x.id===S.ich.id?' (du)':''}</span><b>${esc(x.pos)}</b></div>`).join(''):'<div class="klein">Noch niemand eingetragen</div>'}</div>`;
+  if(waehlt) h+=`<div class="liste"><div class="ueber" style="font-size:12px;color:var(--grau2)">AUF WELCHER POSITION?</div><div class="chips">${S.ich.positionen.map(p=>`<button class="pos" data-ein="${t.id}" data-pos="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>`;
+  if(mein) h+=`<div class="dabei">✓ Du bist dabei als ${esc(mein.pos)}</div>`;
+  h+=`<div class="zeile"><button class="knopf" data-klapp="${t.id}">${S.offen===t.id?'Aufstellung zu':'Aufstellung'}</button>
+    ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':'Eintragen'}</button>`}</div></article>`;
+  return h;
+}
+
+function seiteHome(){
+  const naechster=S.termine[0];
+  return `<header class="kopf"><div style="display:flex;align-items:center;gap:12px"><img src="/icon-192.png" alt="" style="width:44px;height:44px;border-radius:10px"><div><div style="font-family:Cinzel,serif;font-weight:900;font-size:20px;color:var(--gold)">KATALONIA HUB</div><div class="klein" style="font-size:13px">Hallo ${esc(S.ich.name)}</div></div></div></header>
+  <main><div class="ueber" style="padding:4px 2px 0">NEUESTER SPIELTAG</div>
+  ${naechster?terminKarte(naechster):'<div class="panel leer">Gerade ist kein Spieltag angelegt.</div>'}
+  <div class="panel"><div class="ueber">BALD IN DER APP</div><div class="klein" style="font-size:14px;line-height:1.5">Push-Nachrichten, Kader mit Spielerkarten, dein Level und Team of the Week.</div></div></main>`;
+}
+function seiteSpieltage(){
+  const liste=S.termine.filter(t=>S.filter==='Alle'||(S.filter==='Katalonia 1'?t.team==='1':t.team==='2'));
+  return `<header class="kopf"><h1>SPIELTAGE</h1>${S.ich.manager?`<button class="pille an" data-neu="1" style="height:40px;border-radius:12px">+ Termin</button>`:''}</header>
+  <div class="filter">${['Alle','Katalonia 1','Katalonia 2'].map(f=>`<button class="pille ${S.filter===f?'an':''}" data-filter="${f}">${f}</button>`).join('')}</div>
+  <main>${S.neu?formNeu():''}${liste.length?liste.map(terminKarte).join(''):'<div class="panel leer">Keine Spieltage in den letzten Tagen.</div>'}
+  <div class="klein" style="text-align:center">Alles ist mit Discord verbunden – wer sich hier einträgt, steht auch in #spieltage.</div></main>`;
+}
+function formNeu(){
+  return `<section class="panel" style="border-color:var(--gold)"><div class="ueber">NEUER TERMIN</div>
+  <div class="chips">${['1','2'].map(t=>`<button class="pille ${S.neuTeam===t?'an':''}" data-neuteam="${t}">Katalonia ${t}</button>`).join('')}</div>
+  <label class="klein" for="info">Wann und was? (z. B. „Heute 20:30 – VPG Liga Spieltag 4“)</label>
+  <textarea id="info" maxlength="500"></textarea>
+  <div class="zeile"><button class="knopf" data-neu="0">Abbrechen</button><button class="knopf gold" data-anlegen="1">Anlegen &amp; pingen</button></div></section>`;
+}
+function seiteBald(name){return `<header class="kopf"><h1>${name.toUpperCase()}</h1></header><main><div class="panel leer">Kommt im nächsten Update.</div></main>`}
+function seiteProfil(){
+  const i=S.ich;
+  return `<header class="kopf"><h1>PROFIL</h1></header><main>
+  <section class="panel" style="flex-direction:row;align-items:center;gap:14px"><img src="${esc(i.avatar)}" alt="" style="width:64px;height:64px;border-radius:32px">
+  <div><div style="font-family:Oswald,sans-serif;font-size:22px;font-weight:600">${esc(i.name)}</div><div class="klein">${i.manager?'Manager · ':''}mit Discord angemeldet</div></div></section>
+  <section class="panel"><div class="ueber">POSITIONEN</div>
+  <div class="liste" style="border:0;padding:0"><div><span style="color:var(--grau)">Hauptposition</span><span>${esc(i.haupt||'–')}</span></div><div><span style="color:var(--grau)">Nebenpositionen</span><span>${esc(i.neben.join(', ')||'–')}</span></div></div>
+  <div class="klein">Ändern geht im Discord mit /positionen.</div></section>
+  <section class="panel"><div class="ueber">APP AUFS HANDY</div><div class="klein" style="font-size:14px;line-height:1.5">iPhone: in Safari unten auf <b>Teilen</b> → <b>Zum Home-Bildschirm</b>.<br>Android: in Chrome oben rechts <b>⋮</b> → <b>App installieren</b>.</div></section>
+  <a href="/logout" class="knopf weg" style="display:flex;align-items:center;justify-content:center;flex:none">Abmelden</a></main>`;
+}
+function nav(){return `<nav><div>${Object.keys(ICONS).map(n=>`<button class="${S.tab===n?'an':''}" data-tab="${n}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[n]}</svg>${n}</button>`).join('')}</div></nav>`}
+
+function zeichnen(){
+  if(!S.ich){
+    const f=new URLSearchParams(location.search).get('fehler');
+    app.innerHTML=`<div class="start"><img src="/icon-512.png" alt="FC Katalonia Wappen"><h1 style="font-size:30px">KATALONIA HUB</h1>
+    <div class="klein" style="font-size:15px;max-width:300px">Spieltage, Aufstellung und alles rund um FC Katalonia 1 &amp; 2.</div>
+    ${f==='kein-mitglied'?'<div style="color:var(--rot)">Du bist nicht auf dem FC-Katalonia-Discord.</div>':f?'<div style="color:var(--rot)">Login hat nicht geklappt – nochmal versuchen.</div>':''}
+    <a class="discord" href="/login"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M20 4.5A17 17 0 0 0 15.8 3l-.5 1a15 15 0 0 0-6.6 0l-.5-1A17 17 0 0 0 4 4.5 18 18 0 0 0 1 16.6 17 17 0 0 0 6.2 19l1.1-1.6a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 12.2 0l.4.3-1.8.9L17.8 19a17 17 0 0 0 5.2-2.4A18 18 0 0 0 20 4.5zM8.5 14.2c-1 0-1.9-1-1.9-2.1S7.4 10 8.5 10s1.9 1 1.9 2.1-.8 2.1-1.9 2.1zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1z"/></svg>Mit Discord anmelden</a></div>`;
+    return;
+  }
+  const seiten={Home:seiteHome,Spieltage:seiteSpieltage,Profil:seiteProfil};
+  app.innerHTML=(seiten[S.tab]||(()=>seiteBald(S.tab)))()+nav();
+}
+async function termineLaden(){try{S.termine=(await api('/api/termine')).termine}catch(e){toast(e.message)}zeichnen()}
+function terminErsetzen(t){S.termine=S.termine.map(x=>x.id===t.id?t:x)}
+
+app.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b||S.laedt)return;
+  const d=b.dataset;
+  try{
+    if(d.tab){S.tab=d.tab;S.waehlt=null;window.scrollTo(0,0);zeichnen();if(d.tab!=='Profil')termineLaden();return}
+    if(d.filter){S.filter=d.filter;zeichnen();return}
+    if(d.klapp){S.offen=S.offen===d.klapp?null:d.klapp;S.waehlt=null;zeichnen();return}
+    if(d.waehl){S.waehlt=S.waehlt===d.waehl?null:d.waehl;zeichnen();return}
+    if(d.neuteam){S.neuTeam=d.neuteam;const v=document.getElementById('info')?.value;zeichnen();if(v)document.getElementById('info').value=v;return}
+    if(d.neu){S.neu=d.neu==='1';S.neuTeam=S.neuTeam||'1';zeichnen();return}
+    S.laedt=true;b.disabled=true;
+    if(d.ein){const r=await api(`/api/termine/${d.ein}/eintragen`,{pos:d.pos});terminErsetzen(r.termin);S.waehlt=null;S.offen=d.ein;toast('Eingetragen als '+d.pos)}
+    if(d.aus){const r=await api(`/api/termine/${d.aus}/austragen`,{});terminErsetzen(r.termin);toast('Ausgetragen')}
+    if(d.anlegen){const info=document.getElementById('info').value.trim();if(!info){toast('Bitte eintragen, wann und was');S.laedt=false;b.disabled=false;return}
+      const r=await api('/api/termine',{team:S.neuTeam,info});S.termine.unshift(r.termin);S.neu=false;toast('Termin angelegt – Discord ist gepingt')}
+  }catch(err){toast(err.message)}
+  S.laedt=false;zeichnen();
+});
+
+(async()=>{
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  try{const i=await api('/api/ich');S.ich=i.angemeldet?i:null}catch(e){}
+  if(S.ich){await termineLaden()}else zeichnen();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich)termineLaden()});
+})();
+</script>
+</body>
+</html>

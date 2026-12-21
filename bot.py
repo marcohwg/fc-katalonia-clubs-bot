@@ -586,6 +586,15 @@ richte_wochenwertung_ein(bot)
 # SYSTEM 7: SPIELERKARTEN IM FORUM (siehe karten.py)
 richte_karten_ein(bot)
 
+# SYSTEM 8: KATALONIA HUB – WEB-APP (siehe webapp.py, läuft nur als Render "Web Service")
+from webapp import richte_webapp_ein
+richte_webapp_ein(bot, {
+    "lies_teilnehmer": lies_teilnehmer, "namen_auffrischen": namen_auffrischen, "ist_person": ist_person,
+    "info_aus_nachricht": info_aus_nachricht, "termin_embed": termin_embed, "termin_embed_aus": termin_embed_aus,
+    "internmatch_embed_aus": internmatch_embed_aus, "termin_view": TurnierAnmeldungView,
+    "rollen_ping": lambda: f"<@&{ROLLEN_ID}>",
+})
+
 # ZIEHT DAS TOKEN SICHER AUS DEN RENDER-ENVIRONMENT-EINSTELLUNGEN
 TOKEN = os.getenv("DISCORD_TOKEN")
 bot.run(TOKEN)

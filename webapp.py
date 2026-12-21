@@ -1,0 +1,352 @@
+"""Katalonia Hub – die Web-App läuft im selben Prozess wie der Bot.
+
+- Startet nur, wenn Render die Variable PORT setzt (also als "Web Service").
+  Als "Background Worker" passiert hier nichts.
+- Login mit Discord (OAuth2, nur "identify"). Wer nicht auf dem Server ist, kommt nicht rein.
+- Keine eigene Datenbank: Termine und Anmeldungen stehen weiter in den Discord-Nachrichten
+  von !termin. Wer sich in der App einträgt, steht also auch in Discord – und umgekehrt.
+
+Render-Variablen:
+  DISCORD_TOKEN          (gibt es schon)
+  DISCORD_CLIENT_SECRET  (Discord Developer Portal → OAuth2 → Client Secret)
+  APP_URL                (optional; sonst nimmt Render automatisch RENDER_EXTERNAL_URL)
+"""
+
+import asyncio
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlencode
+
+import aiohttp
+import discord
+from aiohttp import web
+
+from bot_hilfen import ist_manager
+
+ORDNER = Path(__file__).parent
+SEITE = ORDNER / "webapp_seite.html"
+COOKIE = "kh_sitzung"
+SITZUNG_TAGE = 60
+TERMIN_TAGE = 10                       # so alte Termine werden noch gezeigt
+TERMIN_CHANNEL_WORT = "spieltag"       # Channels, deren Name das enthält, werden nach Terminen durchsucht
+POSITIONEN = ["TW", "IV", "AV", "ZDM", "ZM", "ZOM", "Flügel", "ST"]
+DISCORD_API = "https://discord.com/api/v10"
+
+
+def _schluessel():
+    geheim = os.getenv("APP_SECRET") or os.getenv("DISCORD_TOKEN") or "lokal"
+    return hashlib.sha256(("katalonia-hub|" + geheim).encode()).digest()
+
+
+def sitzung_bauen(uid):
+    teil = f"{uid}.{int(time.time())}"
+    sig = hmac.new(_schluessel(), teil.encode(), hashlib.sha256).hexdigest()
+    return f"{teil}.{sig}"
+
+
+def sitzung_lesen(wert):
+    try:
+        uid, ts, sig = (wert or "").split(".")
+        soll = hmac.new(_schluessel(), f"{uid}.{ts}".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, soll):
+            return None
+        if time.time() - int(ts) > SITZUNG_TAGE * 86400:
+            return None
+        return int(uid)
+    except (ValueError, TypeError):
+        return None
+
+
+def app_url():
+    return (os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "http://localhost:8080").rstrip("/")
+
+
+def team_von_channel(ch):
+    return "2" if re.search(r"2\W*$", ch.name) else "1"
+
+
+def positionen_von(member):
+    """Hauptposition = Rolle, deren letztes Wort ein Kürzel ist; Neben = "XY (Neben)"."""
+    haupt, neben = None, []
+    kuerzel = {"TW", "IV", "LV", "RV", "ZDM", "ZM", "ZOM", "LF", "RF", "ST"}
+    for r in member.roles:
+        n = r.name.strip()
+        m = re.match(r"^(\S+) \(Neben\)$", n)
+        if m and m[1] in kuerzel:
+            neben.append(m[1])
+        elif n.split() and n.split()[-1] in kuerzel and haupt is None:
+            haupt = n.split()[-1]
+    return haupt, neben
+
+
+class HubApp:
+    def __init__(self, bot, hilfen):
+        self.bot = bot
+        self.h = hilfen                 # Funktionen aus bot.py (Termin-Logik)
+        self.sperren = {}
+        self.oauth_status = {}
+        self.cache = (0, None)
+
+    # ---------- Grundlagen ----------
+    def mitglied(self, uid):
+        for g in self.bot.guilds:
+            m = g.get_member(uid)
+            if m:
+                return m
+        return None
+
+    def angemeldet(self, request):
+        uid = sitzung_lesen(request.cookies.get(COOKIE))
+        return self.mitglied(uid) if uid else None
+
+    def sperre(self, mid):
+        return self.sperren.setdefault(mid, asyncio.Lock())
+
+    # ---------- Seiten ----------
+    async def startseite(self, request):
+        return web.Response(text=SEITE.read_text(encoding="utf-8"), content_type="text/html",
+                            headers={"Cache-Control": "no-cache"})
+
+    async def manifest(self, request):
+        return web.json_response({
+            "name": "Katalonia Hub", "short_name": "Katalonia", "start_url": "/", "display": "standalone",
+            "background_color": "#0B1226", "theme_color": "#0B1226", "lang": "de",
+            "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}]})
+
+    async def icon(self, request):
+        groesse = int(request.match_info["groesse"])
+        if groesse not in (180, 192, 512):
+            raise web.HTTPNotFound()
+        from PIL import Image
+        bild = Image.open(ORDNER / "wappen.png").convert("RGBA")
+        hg = Image.new("RGBA", (groesse, groesse), (11, 18, 38, 255))
+        bild.thumbnail((int(groesse * 0.86), int(groesse * 0.86)))
+        hg.alpha_composite(bild, ((groesse - bild.width) // 2, (groesse - bild.height) // 2))
+        puffer = io.BytesIO()
+        hg.convert("RGB").save(puffer, "PNG")
+        return web.Response(body=puffer.getvalue(), content_type="image/png",
+                            headers={"Cache-Control": "public, max-age=86400"})
+
+    async def service_worker(self, request):
+        js = ("self.addEventListener('install',e=>self.skipWaiting());"
+              "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));"
+              "self.addEventListener('fetch',()=>{});")
+        return web.Response(text=js, content_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+    # ---------- Login ----------
+    async def login(self, request):
+        status = secrets.token_urlsafe(16)
+        self.oauth_status[status] = time.time()
+        for s, t in list(self.oauth_status.items()):
+            if time.time() - t > 600:
+                del self.oauth_status[s]
+        ziel = "https://discord.com/oauth2/authorize?" + urlencode({
+            "client_id": os.getenv("DISCORD_CLIENT_ID") or self.bot.application_id,
+            "response_type": "code", "scope": "identify", "prompt": "none",
+            "redirect_uri": app_url() + "/callback", "state": status})
+        raise web.HTTPFound(ziel)
+
+    async def callback(self, request):
+        code, status = request.query.get("code"), request.query.get("state")
+        if not code or status not in self.oauth_status:
+            raise web.HTTPFound("/?fehler=login")
+        del self.oauth_status[status]
+        geheim = os.getenv("DISCORD_CLIENT_SECRET")
+        if not geheim:
+            return web.Response(text="DISCORD_CLIENT_SECRET fehlt bei Render.", status=500)
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"{DISCORD_API}/oauth2/token", data={
+                    "client_id": str(os.getenv("DISCORD_CLIENT_ID") or self.bot.application_id),
+                    "client_secret": geheim, "grant_type": "authorization_code", "code": code,
+                    "redirect_uri": app_url() + "/callback"}) as r:
+                token = await r.json()
+            if "access_token" not in token:
+                print("[Hub] Login fehlgeschlagen:", token.get("error"), token.get("error_description"))
+                raise web.HTTPFound("/?fehler=login")
+            async with s.get(f"{DISCORD_API}/users/@me",
+                             headers={"Authorization": f"Bearer {token['access_token']}"}) as r:
+                ich = await r.json()
+        uid = int(ich["id"])
+        if not self.mitglied(uid):
+            raise web.HTTPFound("/?fehler=kein-mitglied")
+        antwort = web.HTTPFound("/")
+        antwort.set_cookie(COOKIE, sitzung_bauen(uid), max_age=SITZUNG_TAGE * 86400,
+                           httponly=True, secure=app_url().startswith("https"), samesite="Lax")
+        raise antwort
+
+    async def logout(self, request):
+        antwort = web.HTTPFound("/")
+        antwort.del_cookie(COOKIE)
+        raise antwort
+
+    # ---------- API ----------
+    def termin_channels(self, guild):
+        return [c for c in guild.text_channels
+                if TERMIN_CHANNEL_WORT in c.name.lower() and c.permissions_for(guild.me).read_message_history]
+
+    async def termine_laden(self, guild):
+        if time.time() - self.cache[0] < 20 and self.cache[1] is not None:
+            return self.cache[1]
+        ab = datetime.now(timezone.utc) - timedelta(days=TERMIN_TAGE)
+        termine = []
+        for ch in self.termin_channels(guild):
+            try:
+                async for n in ch.history(limit=40, after=ab, oldest_first=False):
+                    if n.author.id != self.bot.user.id or not n.embeds:
+                        continue
+                    titel = n.embeds[0].title or ""
+                    if "Matchday" not in titel and "Internmatch" not in titel:
+                        continue
+                    termine.append(self.termin_daten(n, ch, guild))
+            except discord.HTTPException as e:
+                print(f"[Hub] #{ch.name} nicht lesbar: {e}")
+        termine.sort(key=lambda t: t["erstellt"], reverse=True)
+        self.cache = (time.time(), termine)
+        return termine
+
+    def termin_daten(self, n, ch, guild):
+        teilnehmer = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), guild)
+        intern = "Internmatch" in (n.embeds[0].title or "")
+        return {"id": f"{ch.id}-{n.id}", "team": team_von_channel(ch), "channel": ch.name,
+                "art": "intern" if intern else "termin",
+                "info": "Internmatch – wir splitten" if intern else (self.h["info_aus_nachricht"](n) or "Spieltag"),
+                "erstellt": n.created_at.isoformat(), "link": n.jump_url,
+                "teilnehmer": [{"id": str(t["id"]) if t["id"] else None, "name": t["name"] or "?", "pos": t["pos"]}
+                               for t in teilnehmer]}
+
+    async def api_ich(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            return web.json_response({"angemeldet": False})
+        haupt, neben = positionen_von(m)
+        return web.json_response({"angemeldet": True, "id": str(m.id), "name": m.display_name,
+                                  "avatar": m.display_avatar.replace(size=128).url,
+                                  "manager": ist_manager(m), "haupt": haupt, "neben": neben,
+                                  "positionen": POSITIONEN})
+
+    async def api_termine(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        return web.json_response({"termine": await self.termine_laden(m.guild)})
+
+    async def nachricht_holen(self, m, termin_id):
+        try:
+            cid, mid = (int(x) for x in termin_id.split("-"))
+        except ValueError:
+            raise web.HTTPBadRequest(text="Termin unbekannt")
+        ch = m.guild.get_channel(cid)
+        if ch is None or ch not in self.termin_channels(m.guild):
+            raise web.HTTPNotFound(text="Termin unbekannt")
+        if not ch.permissions_for(m).view_channel:
+            raise web.HTTPForbidden(text="Diesen Channel siehst du nicht")
+        n = await ch.fetch_message(mid)
+        if n.author.id != self.bot.user.id:
+            raise web.HTTPBadRequest(text="Termin unbekannt")
+        return n, ch
+
+    def embed_bauer(self, n):
+        return self.h["internmatch_embed_aus"] if "Internmatch" in (n.embeds[0].title or "") else self.h["termin_embed_aus"]
+
+    async def api_eintragen(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        daten = await request.json()
+        pos = daten.get("pos")
+        if pos not in POSITIONEN:
+            raise web.HTTPBadRequest(text="Position unbekannt")
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        async with self.sperre(n.id):
+            n = await ch.fetch_message(n.id)
+            liste = [t for t in self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
+                     if not self.h["ist_person"](t, m)]
+            liste.append({"id": m.id, "name": m.display_name, "pos": pos})
+            await n.edit(embed=self.embed_bauer(n)(n, liste))
+        self.cache = (0, None)
+        return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    async def api_austragen(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        async with self.sperre(n.id):
+            n = await ch.fetch_message(n.id)
+            liste = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
+            rest = [t for t in liste if not self.h["ist_person"](t, m)]
+            if len(rest) != len(liste):
+                await n.edit(embed=self.embed_bauer(n)(n, rest))
+        self.cache = (0, None)
+        return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    async def api_termin_neu(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        if not ist_manager(m):
+            raise web.HTTPForbidden(text="Nur Manager können Termine anlegen")
+        daten = await request.json()
+        info = (daten.get("info") or "").strip()[:500]
+        team = "2" if str(daten.get("team")) == "2" else "1"
+        if not info:
+            raise web.HTTPBadRequest(text="Bitte Datum, Uhrzeit und Art eintragen")
+        ziele = [c for c in self.termin_channels(m.guild) if team_von_channel(c) == team
+                 and c.permissions_for(m.guild.me).send_messages]
+        if not ziele:
+            raise web.HTTPBadRequest(text=f"Kein Spieltage-Channel für Team {team} gefunden")
+        ch = ziele[0]
+        n = await ch.send(content=self.h["rollen_ping"](), embed=self.h["termin_embed"](f"{info}\n-# angelegt von {m.display_name} über die App", []),
+                          view=self.h["termin_view"]())
+        self.cache = (0, None)
+        return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    # ---------- Start ----------
+    def router(self):
+        app = web.Application()
+        app.add_routes([
+            web.get("/", self.startseite),
+            web.get("/manifest.json", self.manifest),
+            web.get("/icon-{groesse}.png", self.icon),
+            web.get("/sw.js", self.service_worker),
+            web.get("/login", self.login),
+            web.get("/callback", self.callback),
+            web.get("/logout", self.logout),
+            web.get("/api/ich", self.api_ich),
+            web.get("/api/termine", self.api_termine),
+            web.post("/api/termine", self.api_termin_neu),
+            web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
+            web.post("/api/termine/{tid}/austragen", self.api_austragen),
+        ])
+        return app
+
+
+def richte_webapp_ein(bot, hilfen):
+    port = os.getenv("PORT")
+    if not port:
+        print("[Hub] Kein PORT gesetzt – Web-App startet nicht (Background Worker).")
+        return
+    hub = HubApp(bot, hilfen)
+
+    async def starten():
+        runner = web.AppRunner(hub.router())
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", int(port)).start()
+        print(f"[Hub] Web-App läuft auf Port {port} – {app_url()}")
+
+    alt_setup = bot.setup_hook
+
+    async def setup_hook():
+        await alt_setup()
+        await starten()   # Port sofort öffnen, noch bevor Discord verbunden ist
+
+    bot.setup_hook = setup_hook
