@@ -52,6 +52,22 @@ textarea{min-height:90px;resize:vertical}
 .toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#1F2A50;border:1px solid var(--rand);padding:10px 16px;border-radius:12px;font-size:14px;z-index:9;max-width:90vw}
 .start{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:repeating-linear-gradient(135deg,rgba(200,40,60,.10) 0 46px,rgba(45,100,210,.10) 46px 92px)}
 .start img{width:110px;height:110px;object-fit:contain}
+.raster{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.raster button{border:0;background:none;padding:0;color:var(--grau);font-size:12px;display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center}
+.raster img{width:100%;aspect-ratio:900/1250;object-fit:cover;border-radius:8px;display:block;background:var(--tief)}
+.gruppe{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #3A3018;padding:6px 2px;margin-top:4px}
+.gruppe h2{margin:0;font-family:Cinzel,serif;font-size:17px;color:var(--gold)}
+.flip{perspective:1400px;width:min(78vw,330px);aspect-ratio:900/1250;margin:6px auto 0;border:0;background:none;padding:0}
+.flip-innen{position:relative;width:100%;height:100%;transition:transform .6s;transform-style:preserve-3d}
+.flip.gedreht .flip-innen{transform:rotateY(180deg)}
+.seite{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:14px;overflow:hidden}
+.seite img{width:100%;height:100%;object-fit:cover;display:block}
+.hinten{transform:rotateY(180deg);background:linear-gradient(160deg,#1B2550,#0E1630);border:3px solid var(--gold);padding:14px;display:flex;flex-direction:column;gap:8px;text-align:left;color:var(--text)}
+.werte{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;flex:1}
+.werte div{background:rgba(11,18,38,.7);border:1px solid var(--rand);border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4px}
+.werte b{font-family:Oswald,sans-serif;font-size:clamp(16px,5vw,22px);font-weight:600}
+.werte span{font-size:10px;color:var(--grau);text-align:center}
+@media (prefers-reduced-motion: reduce){.flip-innen{transition:none}}
 .discord{height:54px;padding:0 24px;border-radius:14px;border:0;background:#5865F2;color:#fff;font-size:17px;font-weight:600;display:flex;align-items:center;gap:10px}
 </style>
 </head>
@@ -63,6 +79,7 @@ const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu
 const app=document.getElementById('app');
 const PUSH_NAMEN={spieltage:'Neue Spieltage',erinnerung:'Erinnerung 1 Std. vorher (wenn eingetragen)',totw:'Team of the Week',level:'Eigener Level-Aufstieg',durchsagen:'Durchsagen'};
 S.push={status:'laedt',arten:{},schluessel:null};
+S.kader=null;S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
 const istIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const istInstalliert=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function b64zuBytes(b){const p='='.repeat((4-b.length%4)%4);const r=atob((b+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
@@ -122,8 +139,49 @@ function seiteHome(){
   return `<header class="kopf"><div style="display:flex;align-items:center;gap:12px"><img src="/icon-192.png" alt="" style="width:44px;height:44px;border-radius:10px"><div><div style="font-family:Cinzel,serif;font-weight:900;font-size:20px;color:var(--gold)">KATALONIA HUB</div><div class="klein" style="font-size:13px">Hallo ${esc(S.ich.name)}</div></div></div></header>
   <main><div class="ueber" style="padding:4px 2px 0">NEUESTER SPIELTAG</div>
   ${naechster?terminKarte(naechster):'<div class="panel leer">Gerade ist kein kommender Spieltag angelegt.</div>'}
-  <div class="panel"><div class="ueber">BALD IN DER APP</div><div class="klein" style="font-size:14px;line-height:1.5">Push-Nachrichten, Kader mit Spielerkarten, dein Level und Team of the Week.</div></div></main>`;
+  ${levelPanel()}</main>`;
 }
+function levelPanel(){
+  if(!S.kader) return '';
+  const k=S.kader.find(x=>x.id===S.ich_karte);
+  if(!k) return `<div class="panel"><div class="ueber">DEIN LEVEL</div><div class="klein" style="font-size:14px;line-height:1.5">Für dich gibt es noch keine Spielerkarte. Ein Manager legt sie mit <b>/karte</b> an.</div></div>`;
+  const n=k.naechstes, anteil=n?Math.round(100*(k.spiele-k.level_ab)/(n.ab-k.level_ab)):100;
+  return `<button class="panel" data-karte="${k.id}" style="flex-direction:row;align-items:center;gap:14px;text-align:left;color:var(--text);cursor:pointer">
+    <img src="${k.bild}" alt="" style="width:64px;aspect-ratio:900/1250;object-fit:cover;border-radius:6px">
+    <div style="flex:1;display:flex;flex-direction:column;gap:6px"><div class="ueber">LEVEL ${k.level} · ${esc(k.titel).toUpperCase()}</div>
+    <div style="font-size:14px">${n?`Noch <b>${n.ab-k.spiele} Spiele</b> bis ${esc(n.titel)}`:'Höchstes Level erreicht'}</div>
+    <div style="height:8px;border-radius:4px;background:var(--tief)"><div style="width:${anteil}%;height:100%;border-radius:4px;background:var(--gold)"></div></div>
+    <div class="klein">${k.werte.spiele} Spiele · ${k.werte.tore} Tore · ${k.werte.vorlagen} Vorlagen</div></div></button>`;
+}
+function seiteKader(){
+  if(!S.kader) return `<header class="kopf"><h1>KADER</h1></header><main><div class="panel leer">Karten werden geladen …</div></main>`;
+  const gruppen={TW:'Torwart',ABW:'Abwehr',MF:'Mittelfeld',ST:'Sturm'};
+  const sicht=Object.keys(gruppen).filter(g=>S.kpos==='Alle'||S.kpos===g);
+  return `<header class="kopf"><h1>KADER</h1><span class="klein">${S.kader.length} Karten</span></header>
+  <div class="filter">${['Alle','TW','ABW','MF','ST'].map(f=>`<button class="pille ${S.kpos===f?'an':''}" data-kpos="${f}">${f}</button>`).join('')}</div>
+  <main>${S.kader.length?sicht.map(g=>{const l=S.kader.filter(k=>k.pos===g);if(!l.length)return '';
+    return `<div class="gruppe"><h2>${gruppen[g].toUpperCase()}</h2><span class="klein">${l.length} Spieler</span></div>
+    <div class="raster">${l.map(k=>`<button data-karte="${k.id}"><img loading="lazy" src="${k.bild}" alt="Karte von ${esc(k.name)}">Lvl ${k.level} · ${esc(k.raritaet||k.titel)}</button>`).join('')}</div>`}).join(''):'<div class="panel leer">Noch keine Spielerkarten im Forum.</div>'}</main>`;
+}
+function seiteKarte(){
+  const k=S.kader&&S.kader.find(x=>x.id===S.karte);if(!k){S.karte=null;return seiteKader()}
+  const w=k.werte, pz=v=>v==null?'–':v+' %', komma=v=>v==null?'–':String(v).replace('.',',');
+  const felder=[['Spiele',w.spiele],['Tore',w.tore],['Vorlagen',w.vorlagen],['Ø Punkte',komma(w.schnitt)],['Ø Note',komma(w.note)],['Spieler d. Spiels',w.mom],
+    ['Passquote',pz(w.passquote)],['Zweikämpfe',pz(w.zweikampf)],['Torquote',pz(w.torquote)],['TOTW',w.totw+'×'],['Spieler d. Woche',w.sdw+'×'],
+    k.pos==='TW'?['Paraden',w.paraden]:['Weiße Westen',w.weisse_westen],['Bilanz S-U-N',w.bilanz.join('-')],['K1 / K2',w.k1+' / '+w.k2],['Rote Karten',w.rot]];
+  return `<header class="kopf"><button data-zurueck="1" aria-label="Zurück" style="border:0;background:none;color:var(--gold);font-size:26px;padding:0 6px">‹</button>
+    <h1 style="flex:1;font-size:20px">${esc(k.name).toUpperCase()}</h1><span class="chip">${k.pos}</span></header>
+  <main style="align-items:center">
+  <button class="flip ${S.gedreht?'gedreht':''}" data-drehen="1" aria-label="Karte umdrehen"><div class="flip-innen">
+    <div class="seite"><img src="${k.bild}" alt="Spielerkarte von ${esc(k.name)}"></div>
+    <div class="seite hinten"><div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-family:Cinzel,serif;color:var(--gold)">${esc(k.name)}</b><span class="klein">Lvl ${k.level} · ${esc(k.titel)}</span></div>
+    <div class="werte">${felder.map(([n,v])=>`<div><b>${esc(v)}</b><span>${n}</span></div>`).join('')}</div>
+    <div class="klein" style="text-align:center">PSN: ${esc(k.psn)}</div></div>
+  </div></button>
+  <div class="klein" style="font-size:13px">Karte antippen für ${S.gedreht?'das Bild':'alle Werte'}</div>
+  ${k.naechstes?`<div class="klein">Noch ${k.naechstes.ab-k.spiele} Spiele bis Level ${k.level+1} – ${esc(k.naechstes.titel)}</div>`:''}</main>`;
+}
+async function kaderLaden(){try{const r=await api('/api/kader');S.kader=r.karten;S.ich_karte=r.ich}catch(e){S.kader=S.kader||[];toast(e.message)}zeichnen()}
 function seiteSpieltage(){
   const alle=S.termine.filter(t=>S.filter==='Alle'||(S.filter==='Katalonia 1'?t.team==='1':t.team==='2'));
   const liste=alle.filter(t=>!t.vorbei), alt=alle.filter(t=>t.vorbei);
@@ -176,7 +234,7 @@ function zeichnen(){
     <a class="discord" href="/login"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M20 4.5A17 17 0 0 0 15.8 3l-.5 1a15 15 0 0 0-6.6 0l-.5-1A17 17 0 0 0 4 4.5 18 18 0 0 0 1 16.6 17 17 0 0 0 6.2 19l1.1-1.6a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 12.2 0l.4.3-1.8.9L17.8 19a17 17 0 0 0 5.2-2.4A18 18 0 0 0 20 4.5zM8.5 14.2c-1 0-1.9-1-1.9-2.1S7.4 10 8.5 10s1.9 1 1.9 2.1-.8 2.1-1.9 2.1zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1z"/></svg>Mit Discord anmelden</a></div>`;
     return;
   }
-  const seiten={Home:seiteHome,Spieltage:seiteSpieltage,Profil:seiteProfil};
+  const seiten={Home:seiteHome,Spieltage:seiteSpieltage,Profil:seiteProfil,Kader:()=>S.karte?seiteKarte():seiteKader()};
   app.innerHTML=(seiten[S.tab]||(()=>seiteBald(S.tab)))()+nav();
 }
 async function termineLaden(){try{S.termine=(await api('/api/termine')).termine}catch(e){toast(e.message)}zeichnen()}
@@ -186,8 +244,12 @@ app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||S.laedt)return;
   const d=b.dataset;
   try{
-    if(d.tab){S.tab=d.tab;S.waehlt=null;window.scrollTo(0,0);zeichnen();if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
+    if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Kader')kaderLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
+    if(d.kpos){S.kpos=d.kpos;zeichnen();return}
+    if(d.karte){S.tab='Kader';S.karte=d.karte;S.gedreht=false;window.scrollTo(0,0);zeichnen();return}
+    if(d.drehen){S.gedreht=!S.gedreht;b.classList.toggle('gedreht',S.gedreht);const t=b.nextElementSibling;if(t)t.textContent='Karte antippen für '+(S.gedreht?'das Bild':'alle Werte');return}
+    if(d.zurueck){S.karte=null;zeichnen();return}
     if(d.alte){S.alte=!S.alte;zeichnen();return}
     if(d.klapp){S.offen=S.offen===d.klapp?null:d.klapp;S.waehlt=null;zeichnen();return}
     if(d.waehl){S.waehlt=S.waehlt===d.waehl?null:d.waehl;zeichnen();return}
@@ -222,7 +284,7 @@ app.addEventListener('click',async e=>{
 (async()=>{
   if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
   try{const i=await api('/api/ich');S.ich=i.angemeldet?i:null}catch(e){}
-  if(S.ich){await termineLaden();pushStatus()}else zeichnen();
+  if(S.ich){await termineLaden();pushStatus();kaderLaden()}else zeichnen();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich)termineLaden()});
 })();
 </script>

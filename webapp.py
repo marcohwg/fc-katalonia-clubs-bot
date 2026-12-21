@@ -134,6 +134,8 @@ class HubApp:
         self.oauth_status = {}
         self.cache = (0, None)
         self.push = None
+        from kader_dienst import KaderDienst
+        self.kader = KaderDienst(bot)
 
     # ---------- Grundlagen ----------
     def mitglied(self, uid):
@@ -386,6 +388,38 @@ self.addEventListener('notificationclick', e => {
         self.cache = (0, None)
         return web.json_response({"ok": True})
 
+    # ---------- Kader ----------
+    async def meine_psn(self, m):
+        try:
+            zuordnung = await self.push.psn_zu_uid(m.guild) if self.push else {}
+        except discord.HTTPException:
+            zuordnung = {}
+        return {psn for psn, uid in zuordnung.items() if uid == m.id}
+
+    async def api_kader(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        karten = await self.kader.laden(m.guild)
+        psns = await self.meine_psn(m)
+        namen = {m.display_name.lower(), m.name.lower()}
+        ich = next((k["id"] for k in karten if k["psn"].lower() in psns), None) or \
+            next((k["id"] for k in karten if k["psn"].lower() in namen or k["name"].lower() in namen), None)
+        return web.json_response({"karten": karten, "ich": ich})
+
+    async def api_karte_bild(self, request):
+        if not self.angemeldet(request):
+            raise web.HTTPUnauthorized()
+        try:
+            tid = int(request.match_info["tid"])
+        except ValueError:
+            raise web.HTTPNotFound()
+        daten = await self.kader.bild(tid)
+        if daten is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=daten, content_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=604800"})
+
     # ---------- Push ----------
     def push_bereit(self):
         if self.push is None or not self.push.bereit.is_set():
@@ -456,6 +490,8 @@ self.addEventListener('notificationclick', e => {
             web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
+            web.get("/api/kader", self.api_kader),
+            web.get("/api/karte/{tid}.jpg", self.api_karte_bild),
             web.get("/api/push", self.api_push),
             web.post("/api/push/abo", self.api_push_abo),
             web.post("/api/push/abmelden", self.api_push_abmelden),
