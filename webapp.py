@@ -86,16 +86,18 @@ def termin_datum(info, erstellt):
     from zoneinfo import ZoneInfo
     tag_gepostet = erstellt.astimezone(ZoneInfo("Europe/Berlin")).date()
     text = (info or "").lower()
-    d = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})?", text)
-    if d:
+    # alle Kandidaten "TT.MM", "TT.MM.", "TT.MM.JJ", "TT/MM" – der erste gültige zählt (Uhrzeiten wie 19.30 fallen raus)
+    for d in re.finditer(r"(?<![\d.:])(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?![\d:])", text):
         tag, monat = int(d[1]), int(d[2])
+        if not (1 <= tag <= 31 and 1 <= monat <= 12):
+            continue
         jahr = int(d[3]) if d[3] else tag_gepostet.year
         if jahr < 100:
             jahr += 2000
         try:
             datum = tag_gepostet.replace(year=jahr, month=monat, day=tag)
         except ValueError:
-            return tag_gepostet
+            continue
         if not d[3] and datum < tag_gepostet - timedelta(days=60):
             datum = datum.replace(year=jahr + 1)     # z. B. "02.01." im Dezember gepostet
         return datum
@@ -103,7 +105,7 @@ def termin_datum(info, erstellt):
         return tag_gepostet + timedelta(days=2)
     if "morgen" in text:
         return tag_gepostet + timedelta(days=1)
-    return tag_gepostet
+    return tag_gepostet + timedelta(days=1)   # ohne Datum: erst ab übermorgen "vorbei" (sicherer)
 
 
 def team_von_channel(ch):
