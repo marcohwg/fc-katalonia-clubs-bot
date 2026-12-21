@@ -69,6 +69,43 @@ def app_url():
     return (os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL") or "http://localhost:8080").rstrip("/")
 
 
+BERLIN = None
+
+
+def heute_berlin():
+    global BERLIN
+    if BERLIN is None:
+        from zoneinfo import ZoneInfo
+        BERLIN = ZoneInfo("Europe/Berlin")
+    return datetime.now(BERLIN).date()
+
+
+def termin_datum(info, erstellt):
+    """Datum des Termins aus dem freien Text ("20.12.26 18 Uhr", "Heute 20:30", "Morgen" ...).
+    Ohne Datum im Text zählt der Tag, an dem der Termin gepostet wurde."""
+    from zoneinfo import ZoneInfo
+    tag_gepostet = erstellt.astimezone(ZoneInfo("Europe/Berlin")).date()
+    text = (info or "").lower()
+    d = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})?", text)
+    if d:
+        tag, monat = int(d[1]), int(d[2])
+        jahr = int(d[3]) if d[3] else tag_gepostet.year
+        if jahr < 100:
+            jahr += 2000
+        try:
+            datum = tag_gepostet.replace(year=jahr, month=monat, day=tag)
+        except ValueError:
+            return tag_gepostet
+        if not d[3] and datum < tag_gepostet - timedelta(days=60):
+            datum = datum.replace(year=jahr + 1)     # z. B. "02.01." im Dezember gepostet
+        return datum
+    if "übermorgen" in text or "uebermorgen" in text:
+        return tag_gepostet + timedelta(days=2)
+    if "morgen" in text:
+        return tag_gepostet + timedelta(days=1)
+    return tag_gepostet
+
+
 def team_von_channel(ch):
     return "2" if re.search(r"2\W*$", ch.name) else "1"
 
@@ -209,16 +246,20 @@ class HubApp:
                     termine.append(self.termin_daten(n, ch, guild))
             except discord.HTTPException as e:
                 print(f"[Hub] #{ch.name} nicht lesbar: {e}")
-        termine.sort(key=lambda t: t["erstellt"], reverse=True)
+        kommend = sorted((t for t in termine if not t["vorbei"]), key=lambda t: (t["datum"], t["erstellt"]))
+        vorbei = sorted((t for t in termine if t["vorbei"]), key=lambda t: (t["datum"], t["erstellt"]), reverse=True)
+        termine = kommend + vorbei
         self.cache = (time.time(), termine)
         return termine
 
     def termin_daten(self, n, ch, guild):
         teilnehmer = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), guild)
         intern = "Internmatch" in (n.embeds[0].title or "")
+        info = "Internmatch – wir splitten" if intern else (self.h["info_aus_nachricht"](n) or "Spieltag")
+        datum = termin_datum("" if intern else info, n.created_at)
         return {"id": f"{ch.id}-{n.id}", "team": team_von_channel(ch), "channel": ch.name,
-                "art": "intern" if intern else "termin",
-                "info": "Internmatch – wir splitten" if intern else (self.h["info_aus_nachricht"](n) or "Spieltag"),
+                "art": "intern" if intern else "termin", "info": info,
+                "datum": datum.isoformat(), "vorbei": datum < heute_berlin(),
                 "erstellt": n.created_at.isoformat(), "link": n.jump_url,
                 "teilnehmer": [{"id": str(t["id"]) if t["id"] else None, "name": t["name"] or "?", "pos": t["pos"]}
                                for t in teilnehmer]}
@@ -266,6 +307,8 @@ class HubApp:
         if pos not in POSITIONEN:
             raise web.HTTPBadRequest(text="Position unbekannt")
         n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        if self.termin_daten(n, ch, m.guild)["vorbei"]:
+            raise web.HTTPBadRequest(text="Der Termin ist schon vorbei")
         async with self.sperre(n.id):
             n = await ch.fetch_message(n.id)
             liste = [t for t in self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)

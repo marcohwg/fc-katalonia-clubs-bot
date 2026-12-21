@@ -59,7 +59,7 @@ textarea{min-height:90px;resize:vertical}
 <div id="app"></div>
 <script>
 const ICONS={Home:'<path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',Spieltage:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',Kader:'<rect x="4" y="3" width="11" height="15" rx="2"/><path d="M9 21h9a2 2 0 0 0 2-2V8"/>',Statistik:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',Profil:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'};
-const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu:false,laedt:false};
+const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu:false,laedt:false,alte:false};
 const app=document.getElementById('app');
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
@@ -76,6 +76,7 @@ function terminKarte(t){
   const mein=meinEintrag(t), waehlt=S.waehlt===t.id, offen=S.offen===t.id&&!waehlt;
   const z={TW:0,ABW:0,MF:0,ST:0};t.teilnehmer.forEach(x=>{if(gruppe[x.pos])z[gruppe[x.pos]]++});
   const farbe=t.team==='2'?'var(--blau)':'var(--rot)';
+  if(t.vorbei) return altKarte(t);
   let h=`<article class="panel" style="border-color:${mein?'#2E8B5A':waehlt?'var(--gold)':'var(--rand)'}">
     <div style="display:flex;justify-content:space-between;gap:10px">
       <div style="min-width:0"><div class="team" style="color:${farbe}">FC KATALONIA${t.team==='2'?' 2':''}${t.art==='intern'?' · INTERN':''}</div>
@@ -91,18 +92,29 @@ function terminKarte(t){
   return h;
 }
 
+function altKarte(t){
+  const offen=S.offen===t.id, mein=meinEintrag(t);
+  return `<article class="panel" style="opacity:.6">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div style="min-width:0"><div class="team" style="color:var(--grau)">FC KATALONIA${t.team==='2'?' 2':''} · VORBEI</div><div class="titel" style="font-size:17px">${esc(t.info)}</div></div>
+      <span class="chip" style="flex:none">${t.teilnehmer.length} waren dabei${mein?' · du auch':''}</span></div>
+    ${offen?`<div class="liste">${t.teilnehmer.map(x=>`<div><span>${esc(x.name)}</span><b>${esc(x.pos)}</b></div>`).join('')||'<div class="klein">Niemand eingetragen</div>'}</div>`:''}
+    <button class="knopf" data-klapp="${t.id}" style="flex:none">${offen?'Aufstellung zu':'Aufstellung ansehen'}</button></article>`;
+}
 function seiteHome(){
-  const naechster=S.termine[0];
+  const naechster=S.termine.find(t=>!t.vorbei);
   return `<header class="kopf"><div style="display:flex;align-items:center;gap:12px"><img src="/icon-192.png" alt="" style="width:44px;height:44px;border-radius:10px"><div><div style="font-family:Cinzel,serif;font-weight:900;font-size:20px;color:var(--gold)">KATALONIA HUB</div><div class="klein" style="font-size:13px">Hallo ${esc(S.ich.name)}</div></div></div></header>
   <main><div class="ueber" style="padding:4px 2px 0">NEUESTER SPIELTAG</div>
-  ${naechster?terminKarte(naechster):'<div class="panel leer">Gerade ist kein Spieltag angelegt.</div>'}
+  ${naechster?terminKarte(naechster):'<div class="panel leer">Gerade ist kein kommender Spieltag angelegt.</div>'}
   <div class="panel"><div class="ueber">BALD IN DER APP</div><div class="klein" style="font-size:14px;line-height:1.5">Push-Nachrichten, Kader mit Spielerkarten, dein Level und Team of the Week.</div></div></main>`;
 }
 function seiteSpieltage(){
-  const liste=S.termine.filter(t=>S.filter==='Alle'||(S.filter==='Katalonia 1'?t.team==='1':t.team==='2'));
+  const alle=S.termine.filter(t=>S.filter==='Alle'||(S.filter==='Katalonia 1'?t.team==='1':t.team==='2'));
+  const liste=alle.filter(t=>!t.vorbei), alt=alle.filter(t=>t.vorbei);
   return `<header class="kopf"><h1>SPIELTAGE</h1>${S.ich.manager?`<button class="pille an" data-neu="1" style="height:40px;border-radius:12px">+ Termin</button>`:''}</header>
   <div class="filter">${['Alle','Katalonia 1','Katalonia 2'].map(f=>`<button class="pille ${S.filter===f?'an':''}" data-filter="${f}">${f}</button>`).join('')}</div>
-  <main>${S.neu?formNeu():''}${liste.length?liste.map(terminKarte).join(''):'<div class="panel leer">Keine Spieltage in den letzten Tagen.</div>'}
+  <main>${S.neu?formNeu():''}${liste.length?liste.map(terminKarte).join(''):'<div class="panel leer">Gerade keine kommenden Spieltage.</div>'}
+  ${alt.length?`<button class="knopf" data-alte="1" style="flex:none">${S.alte?'Vergangene ausblenden':`Vergangene anzeigen (${alt.length})`}</button>${S.alte?alt.map(terminKarte).join(''):''}`:''}
   <div class="klein" style="text-align:center">Alles ist mit Discord verbunden – wer sich hier einträgt, steht auch in #spieltage.</div></main>`;
 }
 function formNeu(){
@@ -147,6 +159,7 @@ app.addEventListener('click',async e=>{
   try{
     if(d.tab){S.tab=d.tab;S.waehlt=null;window.scrollTo(0,0);zeichnen();if(d.tab!=='Profil')termineLaden();return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
+    if(d.alte){S.alte=!S.alte;zeichnen();return}
     if(d.klapp){S.offen=S.offen===d.klapp?null:d.klapp;S.waehlt=null;zeichnen();return}
     if(d.waehl){S.waehlt=S.waehlt===d.waehl?null:d.waehl;zeichnen();return}
     if(d.neuteam){S.neuTeam=d.neuteam;const v=document.getElementById('info')?.value;zeichnen();if(v)document.getElementById('info').value=v;return}
