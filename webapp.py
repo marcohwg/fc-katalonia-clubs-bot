@@ -316,7 +316,7 @@ class HubApp:
             liste = [t for t in self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
                      if not self.h["ist_person"](t, m)]
             liste.append({"id": m.id, "name": m.display_name, "pos": pos})
-            await n.edit(embed=self.embed_bauer(n)(n, liste))
+            n = await n.edit(embed=self.embed_bauer(n)(n, liste))   # edit() gibt die neue Nachricht zurück
         self.cache = (0, None)
         return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
 
@@ -330,7 +330,7 @@ class HubApp:
             liste = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
             rest = [t for t in liste if not self.h["ist_person"](t, m)]
             if len(rest) != len(liste):
-                await n.edit(embed=self.embed_bauer(n)(n, rest))
+                n = await n.edit(embed=self.embed_bauer(n)(n, rest))
         self.cache = (0, None)
         return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
 

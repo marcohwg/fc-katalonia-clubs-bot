@@ -73,7 +73,7 @@ const gruppe={TW:'TW',IV:'ABW',AV:'ABW',ZDM:'MF',ZM:'MF',ZOM:'MF','Flügel':'ST'
 function meinEintrag(t){return t.teilnehmer.find(x=>x.id===S.ich.id)}
 
 function terminKarte(t){
-  const mein=meinEintrag(t), waehlt=S.waehlt===t.id, offen=S.offen===t.id&&!waehlt;
+  const mein=meinEintrag(t), waehlt=S.waehlt===t.id&&!mein, offen=S.offen===t.id&&!waehlt;
   const z={TW:0,ABW:0,MF:0,ST:0};t.teilnehmer.forEach(x=>{if(gruppe[x.pos])z[gruppe[x.pos]]++});
   const farbe=t.team==='2'?'var(--blau)':'var(--rot)';
   if(t.vorbei) return altKarte(t);
