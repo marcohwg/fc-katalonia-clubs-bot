@@ -88,7 +88,8 @@ function terminKarte(t){
   if(waehlt) h+=`<div class="liste"><div class="ueber" style="font-size:12px;color:var(--grau2)">AUF WELCHER POSITION?</div><div class="chips">${S.ich.positionen.map(p=>`<button class="pos" data-ein="${t.id}" data-pos="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>`;
   if(mein) h+=`<div class="dabei">✓ Du bist dabei als ${esc(mein.pos)}</div>`;
   h+=`<div class="zeile"><button class="knopf" data-klapp="${t.id}">${S.offen===t.id?'Aufstellung zu':'Aufstellung'}</button>
-    ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':'Eintragen'}</button>`}</div></article>`;
+    ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':'Eintragen'}</button>`}</div>
+    ${S.ich.manager&&offen?`<button class="knopf weg" data-loeschen="${t.id}" style="flex:none;height:40px;font-size:14px">Termin löschen (Manager)</button>`:''}</article>`;
   return h;
 }
 
@@ -166,6 +167,8 @@ app.addEventListener('click',async e=>{
     if(d.neu){S.neu=d.neu==='1';S.neuTeam=S.neuTeam||'1';zeichnen();return}
     S.laedt=true;b.disabled=true;
     if(d.ein){const r=await api(`/api/termine/${d.ein}/eintragen`,{pos:d.pos});terminErsetzen(r.termin);S.waehlt=null;S.offen=d.ein;toast('Eingetragen als '+d.pos)}
+    if(d.loeschen){if(!confirm('Termin wirklich löschen? Er verschwindet auch in Discord, mit allen Anmeldungen.')){S.laedt=false;b.disabled=false;return}
+      await api(`/api/termine/${d.loeschen}/loeschen`,{});S.termine=S.termine.filter(x=>x.id!==d.loeschen);toast('Termin gelöscht')}
     if(d.aus){const r=await api(`/api/termine/${d.aus}/austragen`,{});terminErsetzen(r.termin);toast('Ausgetragen')}
     if(d.anlegen){const info=document.getElementById('info').value.trim();if(!info){toast('Bitte eintragen, wann und was');S.laedt=false;b.disabled=false;return}
       const r=await api('/api/termine',{team:S.neuTeam,info});S.termine.unshift(r.termin);S.neu=false;toast('Termin angelegt – Discord ist gepingt')}

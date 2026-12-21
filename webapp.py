@@ -258,6 +258,7 @@ class HubApp:
         teilnehmer = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), guild)
         intern = "Internmatch" in (n.embeds[0].title or "")
         info = "Internmatch – wir splitten" if intern else (self.h["info_aus_nachricht"](n) or "Spieltag")
+        info = "\n".join(z for z in info.splitlines() if not z.startswith("-# ")).strip() or "Spieltag"
         datum = termin_datum("" if intern else info, n.created_at)
         return {"id": f"{ch.id}-{n.id}", "team": team_von_channel(ch), "channel": ch.name,
                 "art": "intern" if intern else "termin", "info": info,
@@ -355,6 +356,18 @@ class HubApp:
         self.cache = (0, None)
         return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
 
+    async def api_termin_loeschen(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        if not ist_manager(m):
+            raise web.HTTPForbidden(text="Nur Manager können Termine löschen")
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        await n.delete()
+        print(f"[Hub] Termin {n.id} in #{ch.name} gelöscht von {m.display_name}")
+        self.cache = (0, None)
+        return web.json_response({"ok": True})
+
     # ---------- Start ----------
     def router(self):
         app = web.Application()
@@ -371,6 +384,7 @@ class HubApp:
             web.post("/api/termine", self.api_termin_neu),
             web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
+            web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
         ])
         return app
 
