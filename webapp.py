@@ -133,6 +133,7 @@ class HubApp:
         self.sperren = {}
         self.oauth_status = {}
         self.cache = (0, None)
+        self.push = None
 
     # ---------- Grundlagen ----------
     def mitglied(self, uid):
@@ -176,9 +177,26 @@ class HubApp:
                             headers={"Cache-Control": "public, max-age=86400"})
 
     async def service_worker(self, request):
-        js = ("self.addEventListener('install',e=>self.skipWaiting());"
-              "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));"
-              "self.addEventListener('fetch',()=>{});")
+        js = """
+self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Katalonia Hub', {
+    body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, data: { url: d.url || '/' }
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(l => {
+    for (const c of l) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
+});
+"""
         return web.Response(text=js, content_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
     # ---------- Login ----------
@@ -368,6 +386,59 @@ class HubApp:
         self.cache = (0, None)
         return web.json_response({"ok": True})
 
+    # ---------- Push ----------
+    def push_bereit(self):
+        if self.push is None or not self.push.bereit.is_set():
+            raise web.HTTPServiceUnavailable(text="Push startet gerade – gleich nochmal versuchen")
+
+    @staticmethod
+    def abo_pruefen(abo):
+        if not isinstance(abo, dict) or not str(abo.get("endpoint", "")).startswith("https://") \
+                or not isinstance(abo.get("keys"), dict) or not abo["keys"].get("p256dh") or not abo["keys"].get("auth"):
+            raise web.HTTPBadRequest(text="Push-Anmeldung ungültig")
+        return {"endpoint": abo["endpoint"][:1000],
+                "keys": {"p256dh": str(abo["keys"]["p256dh"])[:200], "auth": str(abo["keys"]["auth"])[:100]}}
+
+    async def api_push(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        self.push_bereit()
+        return web.json_response({"schluessel": self.push.oeffentlich, "arten": self.push.arten_von(m.id),
+                                  "geraete": len(self.push.geraete_von(m.id))})
+
+    async def api_push_abo(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        self.push_bereit()
+        await self.push.abo_setzen(m.id, self.abo_pruefen((await request.json()).get("abo")))
+        return web.json_response({"ok": True, "arten": self.push.arten_von(m.id)})
+
+    async def api_push_abmelden(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        self.push_bereit()
+        await self.push.abo_entfernen(self.abo_pruefen((await request.json()).get("abo")))
+        return web.json_response({"ok": True})
+
+    async def api_push_arten(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        self.push_bereit()
+        arten = await self.push.arten_setzen(m.id, (await request.json()).get("arten") or {})
+        return web.json_response({"ok": True, "arten": arten})
+
+    async def api_push_test(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        self.push_bereit()
+        n = await self.push.senden({m.id}, "test", "✅ Push funktioniert", f"Hallo {m.display_name}, so sehen Nachrichten von Katalonia Hub aus.")
+        return web.json_response({"ok": n > 0, "geraete": n})
+
     # ---------- Start ----------
     def router(self):
         app = web.Application()
@@ -385,6 +456,11 @@ class HubApp:
             web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
+            web.get("/api/push", self.api_push),
+            web.post("/api/push/abo", self.api_push_abo),
+            web.post("/api/push/abmelden", self.api_push_abmelden),
+            web.post("/api/push/arten", self.api_push_arten),
+            web.post("/api/push/test", self.api_push_test),
         ])
         return app
 
@@ -395,6 +471,9 @@ def richte_webapp_ein(bot, hilfen):
         print("[Hub] Kein PORT gesetzt – Web-App startet nicht (Background Worker).")
         return
     hub = HubApp(bot, hilfen)
+    from push_dienst import PushDienst, richte_push_ein
+    hub.push = PushDienst(bot, app_url)
+    richte_push_ein(bot, hub, hub.push, termin_datum, heute_berlin)
 
     async def starten():
         runner = web.AppRunner(hub.router())

@@ -61,6 +61,21 @@ textarea{min-height:90px;resize:vertical}
 const ICONS={Home:'<path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',Spieltage:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',Kader:'<rect x="4" y="3" width="11" height="15" rx="2"/><path d="M9 21h9a2 2 0 0 0 2-2V8"/>',Statistik:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',Profil:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'};
 const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu:false,laedt:false,alte:false};
 const app=document.getElementById('app');
+const PUSH_NAMEN={spieltage:'Neue Spieltage',erinnerung:'Erinnerung 1 Std. vorher (wenn eingetragen)',totw:'Team of the Week',level:'Eigener Level-Aufstieg',durchsagen:'Durchsagen'};
+S.push={status:'laedt',arten:{},schluessel:null};
+const istIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const istInstalliert=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+function b64zuBytes(b){const p='='.repeat((4-b.length%4)%4);const r=atob((b+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
+async function pushStatus(){
+  if(istIOS&&!istInstalliert){S.push.status='ios';return}
+  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window)){S.push.status='nein';return}
+  try{
+    const info=await api('/api/push');S.push.schluessel=info.schluessel;S.push.arten=info.arten;
+    const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();
+    if(sub&&Notification.permission==='granted'){const r=await api('/api/push/abo',{abo:sub.toJSON()});S.push.arten=r.arten;S.push.status='an'}
+    else S.push.status=Notification.permission==='denied'?'blockiert':'aus';
+  }catch(e){S.push.status='fehler'}
+}
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
 async function api(pfad,daten){
@@ -134,8 +149,21 @@ function seiteProfil(){
   <section class="panel"><div class="ueber">POSITIONEN</div>
   <div class="liste" style="border:0;padding:0"><div><span style="color:var(--grau)">Hauptposition</span><span>${esc(i.haupt||'–')}</span></div><div><span style="color:var(--grau)">Nebenpositionen</span><span>${esc(i.neben.join(', ')||'–')}</span></div></div>
   <div class="klein">Ändern geht im Discord mit /positionen.</div></section>
+  ${pushAbschnitt()}
   <section class="panel"><div class="ueber">APP AUFS HANDY</div><div class="klein" style="font-size:14px;line-height:1.5">iPhone: in Safari unten auf <b>Teilen</b> → <b>Zum Home-Bildschirm</b>.<br>Android: in Chrome oben rechts <b>⋮</b> → <b>App installieren</b>.</div></section>
   <a href="/logout" class="knopf weg" style="display:flex;align-items:center;justify-content:center;flex:none">Abmelden</a></main>`;
+}
+function pushAbschnitt(){
+  const p=S.push;let inhalt='';
+  if(p.status==='laedt') inhalt='<div class="klein">Wird geprüft …</div>';
+  else if(p.status==='ios') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Am iPhone gehen Push-Nachrichten nur in der installierten App: in Safari <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann die App über das Wappen-Icon öffnen und hier aktivieren.</div>';
+  else if(p.status==='nein') inhalt='<div class="klein">Dieser Browser kann keine Push-Nachrichten. Am Handy: Chrome (Android) oder die installierte App (iPhone).</div>';
+  else if(p.status==='blockiert') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Mitteilungen sind für die App blockiert. iPhone: <b>Einstellungen → Mitteilungen → Katalonia</b> → erlauben. Android: Seiteneinstellungen in Chrome → Benachrichtigungen → zulassen. Danach App neu öffnen.</div>';
+  else if(p.status==='fehler') inhalt='<div class="klein">Push gerade nicht erreichbar – später nochmal öffnen.</div><button class="knopf" data-pushneu="1" style="flex:none">Nochmal prüfen</button>';
+  else if(p.status==='aus') inhalt='<div class="klein" style="font-size:14px">Bekomm neue Spieltage, Erinnerungen und TOTW direkt aufs Handy.</div><button class="knopf gold" data-pushan="1" style="flex:none">Push aktivieren</button>';
+  else inhalt=Object.keys(PUSH_NAMEN).map(a=>{const an=p.arten[a]!==false;return `<button data-art="${a}" role="switch" aria-checked="${an}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;border:0;background:transparent;color:var(--text);font-size:14px;padding:0;text-align:left"><span>${PUSH_NAMEN[a]}</span><span style="width:44px;height:26px;border-radius:13px;background:${an?'#2E8B5A':'var(--rand)'};position:relative;flex:none"><span style="position:absolute;top:3px;left:${an?'21px':'3px'};width:20px;height:20px;border-radius:10px;background:var(--text)"></span></span></button>`}).join('')
+    +'<div class="zeile"><button class="knopf" data-pushtest="1">Test-Push senden</button><button class="knopf weg" data-pushaus="1">Auf diesem Gerät aus</button></div>';
+  return `<section class="panel" style="gap:4px"><div class="ueber" style="margin-bottom:6px">PUSH-NACHRICHTEN</div>${inhalt}</section>`;
 }
 function nav(){return `<nav><div>${Object.keys(ICONS).map(n=>`<button class="${S.tab===n?'an':''}" data-tab="${n}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${ICONS[n]}</svg>${n}</button>`).join('')}</div></nav>`}
 
@@ -158,14 +186,29 @@ app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||S.laedt)return;
   const d=b.dataset;
   try{
-    if(d.tab){S.tab=d.tab;S.waehlt=null;window.scrollTo(0,0);zeichnen();if(d.tab!=='Profil')termineLaden();return}
+    if(d.tab){S.tab=d.tab;S.waehlt=null;window.scrollTo(0,0);zeichnen();if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
     if(d.alte){S.alte=!S.alte;zeichnen();return}
     if(d.klapp){S.offen=S.offen===d.klapp?null:d.klapp;S.waehlt=null;zeichnen();return}
     if(d.waehl){S.waehlt=S.waehlt===d.waehl?null:d.waehl;zeichnen();return}
     if(d.neuteam){S.neuTeam=d.neuteam;const v=document.getElementById('info')?.value;zeichnen();if(v)document.getElementById('info').value=v;return}
     if(d.neu){S.neu=d.neu==='1';S.neuTeam=S.neuTeam||'1';zeichnen();return}
+    if(d.pushan){
+      const erlaubt=await Notification.requestPermission();
+      if(erlaubt!=='granted'){S.push.status=erlaubt==='denied'?'blockiert':'aus';zeichnen();return}
+      S.laedt=true;
+      try{if(!S.push.schluessel){const i=await api('/api/push');S.push.schluessel=i.schluessel}
+        const reg=await navigator.serviceWorker.ready;
+        const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64zuBytes(S.push.schluessel)});
+        const r=await api('/api/push/abo',{abo:sub.toJSON()});S.push.arten=r.arten;S.push.status='an';toast('Push ist an – schick dir einen Test')}
+      catch(err){toast('Push ging nicht: '+err.message)}
+      S.laedt=false;zeichnen();return}
+    if(d.pushneu){S.push.status='laedt';zeichnen();await pushStatus();zeichnen();return}
     S.laedt=true;b.disabled=true;
+    if(d.art){const neu={...S.push.arten,[d.art]:S.push.arten[d.art]===false};const r=await api('/api/push/arten',{arten:neu});S.push.arten=r.arten}
+    if(d.pushtest){const r=await api('/api/push/test',{});toast(r.ok?'Test geschickt – kommt gleich':'Kein Gerät erreicht – Push neu aktivieren')}
+    if(d.pushaus){const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();
+      if(sub){await api('/api/push/abmelden',{abo:sub.toJSON()}).catch(()=>{});await sub.unsubscribe()}S.push.status='aus';toast('Push auf diesem Gerät aus')}
     if(d.ein){const r=await api(`/api/termine/${d.ein}/eintragen`,{pos:d.pos});terminErsetzen(r.termin);S.waehlt=null;S.offen=d.ein;toast('Eingetragen als '+d.pos)}
     if(d.loeschen){if(!confirm('Termin wirklich löschen? Er verschwindet auch in Discord, mit allen Anmeldungen.')){S.laedt=false;b.disabled=false;return}
       await api(`/api/termine/${d.loeschen}/loeschen`,{});S.termine=S.termine.filter(x=>x.id!==d.loeschen);toast('Termin gelöscht')}
@@ -179,7 +222,7 @@ app.addEventListener('click',async e=>{
 (async()=>{
   if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
   try{const i=await api('/api/ich');S.ich=i.angemeldet?i:null}catch(e){}
-  if(S.ich){await termineLaden()}else zeichnen();
+  if(S.ich){await termineLaden();pushStatus()}else zeichnen();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich)termineLaden()});
 })();
 </script>
