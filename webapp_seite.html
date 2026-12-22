@@ -292,7 +292,11 @@ function pushAbschnitt(){
   if(p.status==='laedt') inhalt='<div class="klein">Wird geprüft …</div>';
   else if(p.status==='ios') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Am iPhone gehen Push-Nachrichten nur in der installierten App: in Safari <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann die App über das Wappen-Icon öffnen und hier aktivieren.</div>';
   else if(p.status==='nein') inhalt='<div class="klein">Dieser Browser kann keine Push-Nachrichten. Am Handy: Chrome (Android) oder die installierte App (iPhone).</div>';
-  else if(p.status==='blockiert') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Mitteilungen sind für die App blockiert. iPhone: <b>Einstellungen → Mitteilungen → Katalonia</b> → erlauben. Android: Seiteneinstellungen in Chrome → Benachrichtigungen → zulassen. Danach App neu öffnen.</div>';
+  else if(p.status==='keinefrage') inhalt=`<div class="klein" style="font-size:14px;line-height:1.55">Dein Handy hat die Frage nach Benachrichtigungen nicht angezeigt. So erlaubst du sie:<br>
+    ${istIOS?'<b>Einstellungen → Mitteilungen → Katalonia</b> → Mitteilungen erlauben.':
+    '<b>1.</b> App-Icon <b>lange drücken</b> → <b>App-Info</b> (ⓘ) → <b>Benachrichtigungen</b> → einschalten.<br><b>2.</b> Falls es dort nichts gibt: <b>Chrome</b> öffnen → <b>⋮</b> → <b>Einstellungen</b> → <b>Website-Einstellungen</b> → <b>Benachrichtigungen</b> → oben einschalten, <b>„Leisere Benachrichtigungsanfragen“ ausschalten</b> und bei katalonia-hub.onrender.com <b>Zulassen</b>.<br><b>3.</b> Android selbst: <b>Einstellungen → Apps → Chrome → Benachrichtigungen</b> → an.'}
+    <br>Danach die App ganz schließen, neu öffnen und nochmal tippen.</div><button class="knopf gold" data-pushan="1" style="flex:none">Nochmal versuchen</button>`;
+  else if(p.status==='blockiert') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Mitteilungen sind für die App blockiert. iPhone: <b>Einstellungen → Mitteilungen → Katalonia</b> → erlauben. Android: App-Icon lange drücken → <b>App-Info</b> → <b>Benachrichtigungen</b> an, oder in Chrome <b>⋮ → Einstellungen → Website-Einstellungen → Benachrichtigungen</b> → katalonia-hub.onrender.com → <b>Zulassen</b>. Danach App neu öffnen.</div>';
   else if(p.status==='fehler') inhalt='<div class="klein">Push gerade nicht erreichbar – später nochmal öffnen.</div><button class="knopf" data-pushneu="1" style="flex:none">Nochmal prüfen</button>';
   else if(p.status==='aus') inhalt='<div class="klein" style="font-size:14px">Bekomm neue Spieltage, Erinnerungen und TOTW direkt aufs Handy.</div><button class="knopf gold" data-pushan="1" style="flex:none">Push aktivieren</button>';
   else inhalt=Object.keys(PUSH_NAMEN).map(a=>{const an=p.arten[a]!==false;return `<button data-art="${a}" role="switch" aria-checked="${an}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px;border:0;background:transparent;color:var(--text);font-size:14px;padding:0;text-align:left"><span>${PUSH_NAMEN[a]}</span><span style="width:44px;height:26px;border-radius:13px;background:${an?'#2E8B5A':'var(--rand)'};position:relative;flex:none"><span style="position:absolute;top:3px;left:${an?'21px':'3px'};width:20px;height:20px;border-radius:10px;background:var(--text)"></span></span></button>`}).join('')
@@ -354,7 +358,7 @@ app.addEventListener('click',async e=>{
     if(d.neu){S.neu=d.neu==='1';S.neuTeam=S.neuTeam||'1';zeichnen();return}
     if(d.pushan){
       const erlaubt=await Notification.requestPermission();
-      if(erlaubt!=='granted'){S.push.status=erlaubt==='denied'?'blockiert':'aus';zeichnen();return}
+      if(erlaubt!=='granted'){S.push.status=erlaubt==='denied'?'blockiert':'keinefrage';zeichnen();return}
       S.laedt=true;
       try{if(!S.push.schluessel){const i=await api('/api/push');S.push.schluessel=i.schluessel}
         const reg=await navigator.serviceWorker.ready;
