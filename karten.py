@@ -206,19 +206,20 @@ def richte_karten_ein(bot):
         return [app_commands.Choice(name=f"{n} ({zaehler[n]} Spiele)", value=n) for n in namen[:25]]
 
     @bot.tree.command(name="karte", description="Spielerkarte aus einem KI-Bild erstellen (nur Manager)")
-    @app_commands.describe(spieler="PSN-Name des Spielers", bild="Das KI-Bild (hochkant am besten)",
+    @app_commands.describe(spieler="PSN-Name des Spielers",
+                           bild="Das KI-Bild (hochkant am besten) – bei bestehender Karte weglassen = altes Bild",
                            position="Position für den Tag im Forum",
                            name="Name auf der Karte (sonst der PSN-Name)",
                            mitglied="Discord-Account des Spielers (damit die App seine Karte findet)")
     @app_commands.rename(mitglied="discord")
     @app_commands.choices(position=[app_commands.Choice(name=p, value=p) for p in POSITIONEN])
     @app_commands.autocomplete(spieler=psn_vorschlaege)
-    async def karte(interaction: discord.Interaction, spieler: str, bild: discord.Attachment,
-                    position: app_commands.Choice[str], name: str = None, mitglied: discord.Member = None):
+    async def karte(interaction: discord.Interaction, spieler: str, position: app_commands.Choice[str],
+                    bild: discord.Attachment = None, name: str = None, mitglied: discord.Member = None):
         if not ist_manager(interaction.user):
             await interaction.response.send_message("❌ Das dürfen nur Manager.", ephemeral=True)
             return
-        if not (bild.content_type or "").startswith("image/"):
+        if bild and not (bild.content_type or "").startswith("image/"):
             await interaction.response.send_message("❌ Bitte ein Bild anhängen (JPG oder PNG).", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -231,17 +232,29 @@ def richte_karten_ein(bot):
         if archiv is None:
             await interaction.followup.send("❌ Channel #statistik-daten nicht gefunden.", ephemeral=True)
             return
-        foto = await bild.read()
-        anzeigename = (name or spieler).strip()[:40]
-        # Original sichern (damit der Bot später neu rahmen kann)
-        gesichert = await archiv.send(f"Kartenfoto PSN: `{spieler}`",
-                                      file=discord.File(io.BytesIO(foto), filename=f"foto{_endung(bild)}"))
+        vorhanden = next((k for k in await karten.alle_karten(forum) if k[2].lower() == spieler.lower()), None)
+        if bild:
+            foto = await bild.read()
+            # Original sichern (damit der Bot später neu rahmen kann)
+            gesichert = await archiv.send(f"Kartenfoto PSN: `{spieler}`",
+                                          file=discord.File(io.BytesIO(foto), filename=f"foto{_endung(bild)}"))
+            foto_id = gesichert.id
+        elif vorhanden:
+            foto_id = vorhanden[3]
+            try:
+                foto = await karten.foto_laden(guild, foto_id)
+            except Exception:
+                await interaction.followup.send("❌ Das alte Foto ist weg – bitte ein Bild anhängen.", ephemeral=True)
+                return
+        else:
+            await interaction.followup.send("❌ Für eine neue Karte bitte ein Bild anhängen.", ephemeral=True)
+            return
+        anzeigename = (name or (vorhanden[0].name if vorhanden and not bild else spieler)).strip()[:40]
         alle = await karten.wertung.alle_spiele(guild)
         datei, level = await karten.karte_rendern(foto, anzeigename, spieler, position.value, alle)
         tag = tag_fuer(forum, position.value)
-        vorhanden = next((k for k in await karten.alle_karten(forum) if k[2].lower() == spieler.lower()), None)
         discord_id = mitglied.id if mitglied else (discord_id_aus(vorhanden[1].content) if vorhanden else None)
-        inhalt = info_text(spieler, level, gesichert.id, discord_id)
+        inhalt = info_text(spieler, level, foto_id, discord_id)
         if vorhanden:
             thread, start = vorhanden[0], vorhanden[1]
             await start.edit(content=inhalt, attachments=[datei])
