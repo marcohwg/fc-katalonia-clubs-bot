@@ -103,9 +103,10 @@ async function api(pfad,daten){
 }
 const gruppe={TW:'TW',IV:'ABW',AV:'ABW',ZDM:'MF',ZM:'MF',ZOM:'MF','Flügel':'ST',ST:'ST'};
 function meinEintrag(t){return t.teilnehmer.find(x=>x.id===S.ich.id)}
+function meineAbsage(t){return (t.absagen||[]).some(x=>x.id===S.ich.id)}
 
 function terminKarte(t){
-  const mein=meinEintrag(t), waehlt=S.waehlt===t.id&&!mein, offen=S.offen===t.id&&!waehlt;
+  const mein=meinEintrag(t), abgesagt=!mein&&meineAbsage(t), waehlt=S.waehlt===t.id&&!mein, offen=S.offen===t.id&&!waehlt;
   const z={TW:0,ABW:0,MF:0,ST:0};t.teilnehmer.forEach(x=>{if(gruppe[x.pos])z[gruppe[x.pos]]++});
   const farbe=t.team==='2'?'var(--blau)':'var(--rot)';
   if(t.vorbei) return altKarte(t);
@@ -116,11 +117,13 @@ function terminKarte(t){
       <div style="text-align:right;flex:none"><div style="font-family:Oswald,sans-serif;font-size:22px;color:var(--gold)">${t.teilnehmer.length}/11</div><div class="klein">dabei</div></div>
     </div>
     <div class="chips">${Object.entries(z).map(([k,v])=>`<span class="chip">${k} ${v}</span>`).join('')}</div>`;
-  if(offen) h+=`<div class="liste">${t.teilnehmer.length?t.teilnehmer.map(x=>`<div><span>${esc(x.name)}${x.id===S.ich.id?' (du)':''}</span><b>${esc(x.pos)}</b></div>`).join(''):'<div class="klein">Noch niemand eingetragen</div>'}</div>`;
+  if(offen) h+=`<div class="liste">${t.teilnehmer.length?t.teilnehmer.map(x=>`<div><span>${esc(x.name)}${x.id===S.ich.id?' (du)':''}</span><b>${esc(x.pos)}</b></div>`).join(''):'<div class="klein">Noch niemand eingetragen</div>'}${(t.absagen||[]).length?`<div class="klein" style="margin-top:6px;display:block">Kann nicht (${t.absagen.length}): ${t.absagen.map(x=>esc(x.name)).join(', ')}</div>`:''}</div>`;
   if(waehlt) h+=`<div class="liste"><div class="ueber" style="font-size:12px;color:var(--grau2)">AUF WELCHER POSITION?</div><div class="chips">${S.ich.positionen.map(p=>`<button class="pos" data-ein="${t.id}" data-pos="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>`;
   if(mein) h+=`<div class="dabei">✓ Du bist dabei als ${esc(mein.pos)}</div>`;
+  if(abgesagt) h+=`<div class="dabei" style="background:#2A1820;border-color:#5A2A36;color:var(--rot)">✕ Du hast abgesagt</div>`;
   h+=`<div class="zeile"><button class="knopf" data-klapp="${t.id}">${S.offen===t.id?'Aufstellung zu':'Aufstellung'}</button>
-    ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':'Eintragen'}</button>`}</div>
+    ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':abgesagt?'Doch dabei':'Eintragen'}</button>`}</div>
+    ${!mein&&!abgesagt&&!waehlt&&t.art==='termin'?`<button class="knopf" data-absage="${t.id}" style="flex:none;height:40px;font-size:14px">Kann nicht</button>`:''}
     ${S.ich.manager&&offen?`<button class="knopf weg" data-loeschen="${t.id}" style="flex:none;height:40px;font-size:14px">Termin löschen (Manager)</button>`:''}</article>`;
   return h;
 }
@@ -316,6 +319,7 @@ app.addEventListener('click',async e=>{
     if(d.ein){const r=await api(`/api/termine/${d.ein}/eintragen`,{pos:d.pos});terminErsetzen(r.termin);S.waehlt=null;S.offen=d.ein;toast('Eingetragen als '+d.pos)}
     if(d.loeschen){if(!confirm('Termin wirklich löschen? Er verschwindet auch in Discord, mit allen Anmeldungen.')){S.laedt=false;b.disabled=false;return}
       await api(`/api/termine/${d.loeschen}/loeschen`,{});S.termine=S.termine.filter(x=>x.id!==d.loeschen);toast('Termin gelöscht')}
+    if(d.absage){const r=await api(`/api/termine/${d.absage}/absagen`,{});terminErsetzen(r.termin);toast('Abgesagt – die Manager sehen es')}
     if(d.aus){const r=await api(`/api/termine/${d.aus}/austragen`,{});terminErsetzen(r.termin);toast('Ausgetragen')}
     if(d.anlegen){const info=document.getElementById('info').value.trim();if(!info){toast('Bitte eintragen, wann und was');S.laedt=false;b.disabled=false;return}
       const r=await api('/api/termine',{team:S.neuTeam,info});S.termine.unshift(r.termin);S.neu=false;toast('Termin angelegt – Discord ist gepingt')}

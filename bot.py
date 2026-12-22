@@ -94,6 +94,28 @@ def ist_person(eintrag, user):
     return eintrag["name"] == user.display_name
 
 
+ABSAGE_FELD = "Kann nicht:"
+ABSAGE_MUSTER = re.compile(r"^•\s+\[(?P<name>.+?)\]\(https://discord\.com/users/(?P<id>\d+)\)\s*$")
+
+
+def lies_absagen(nachricht):
+    """Liste von {id, name} aus dem Feld "Kann nicht:" (nur bei !termin)."""
+    if not nachricht.embeds:
+        return []
+    absagen = []
+    for feld in nachricht.embeds[0].fields:
+        if feld.name == ABSAGE_FELD:
+            for zeile in (feld.value or "").splitlines():
+                t = ABSAGE_MUSTER.match(zeile.strip())
+                if t:
+                    absagen.append({"id": int(t["id"]), "name": t["name"]})
+    return absagen
+
+
+def absagen_text(absagen):
+    return "\n".join(f"• [{sauberer_name(a['name'])}](https://discord.com/users/{a['id']})" for a in absagen)
+
+
 def info_aus_nachricht(nachricht):
     if not nachricht.embeds:
         return ""
@@ -133,18 +155,24 @@ async def anmeldung_abmelden(interaction, embed_bauer):
 #  SYSTEM 1: DEIN NORMALER MATCHDAY (!termin)
 # ==========================================
 
-def termin_embed(info_text, teilnehmer):
+def termin_embed(info_text, teilnehmer, absagen=()):
     embed = discord.Embed(
         title="📅 Fc Katalonia Matchday",
         description=f"ℹ️ **Termin:** {info_text}\n\nKlicke unten auf **Teilnehmen**, um dich einzutragen!",
         color=discord.Color.blue()
     )
     embed.add_field(name="Aufstellung:", value=teilnehmer_text(teilnehmer) or "*Noch keine Anmeldungen*", inline=False)
+    if absagen:
+        embed.add_field(name=ABSAGE_FELD, value=absagen_text(absagen)[:1024], inline=False)
     return embed
 
 
-def termin_embed_aus(nachricht, teilnehmer):
-    return termin_embed(info_aus_nachricht(nachricht), teilnehmer)
+def termin_embed_aus(nachricht, teilnehmer, absagen=None):
+    """Baut den Termin neu. Wer eingetragen ist, fliegt automatisch aus "Kann nicht"."""
+    if absagen is None:
+        absagen = lies_absagen(nachricht)
+    dabei = {t["id"] for t in teilnehmer if t["id"]}
+    return termin_embed(info_aus_nachricht(nachricht), teilnehmer, [a for a in absagen if a["id"] not in dabei])
 
 
 class TurnierAnmeldungView(discord.ui.View):
@@ -163,6 +191,16 @@ class TurnierAnmeldungView(discord.ui.View):
     async def abmelden(self, interaction: discord.Interaction, button: discord.ui.Button):
         await anmeldung_abmelden(interaction, termin_embed_aus)
 
+    @discord.ui.button(label="Kann nicht", style=discord.ButtonStyle.secondary, custom_id="absage_btn")
+    async def kann_nicht(self, interaction: discord.Interaction, button: discord.ui.Button):
+        nachricht = interaction.message
+        teilnehmer = [t for t in namen_auffrischen(lies_teilnehmer(nachricht), interaction.guild)
+                      if not ist_person(t, interaction.user)]
+        absagen = [a for a in lies_absagen(nachricht) if a["id"] != interaction.user.id]
+        absagen.append({"id": interaction.user.id, "name": interaction.user.display_name})
+        await nachricht.edit(embed=termin_embed_aus(nachricht, teilnehmer, absagen))
+        await interaction.response.send_message("👍 Alles klar, du stehst bei **Kann nicht**.", ephemeral=True)
+
 # ==========================================
 #  SYSTEM 2: DAS NEUE INTERNE MATCH (!internmatch)
 # ==========================================
@@ -177,7 +215,7 @@ def internmatch_embed(teilnehmer):
     return embed
 
 
-def internmatch_embed_aus(nachricht, teilnehmer):
+def internmatch_embed_aus(nachricht, teilnehmer, absagen=None):
     return internmatch_embed(teilnehmer)
 
 
@@ -592,6 +630,7 @@ richte_webapp_ein(bot, {
     "lies_teilnehmer": lies_teilnehmer, "namen_auffrischen": namen_auffrischen, "ist_person": ist_person,
     "info_aus_nachricht": info_aus_nachricht, "termin_embed": termin_embed, "termin_embed_aus": termin_embed_aus,
     "internmatch_embed_aus": internmatch_embed_aus, "termin_view": TurnierAnmeldungView,
+    "lies_absagen": lies_absagen,
     "rollen_ping": lambda: f"<@&{ROLLEN_ID}>",
 })
 

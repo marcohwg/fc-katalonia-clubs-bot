@@ -10,7 +10,7 @@ Push-Arten (jeder kann sie im Profil einzeln an/aus machen):
   erinnerung  – 1 Stunde vor einem Termin, für den man eingetragen ist
   totw        – Team of the Week wurde veröffentlicht
   level       – eigener Level-Aufstieg (Karte im Forum)
-  durchsagen  – neue Nachricht in einem Ankündigungs-Channel
+  durchsagen  – neue Nachricht im Ankündigungs-Channel, aber nur wenn darin @Member/@everyone gepingt wird
 """
 
 import asyncio
@@ -285,7 +285,8 @@ def richte_push_ein(bot, hub, push, termin_datum, heute_berlin):
                         await push.senden({uid}, "level", "⬆️ Level-Aufstieg!", text)
                 return
             # 4) Durchsage
-            if any(w in name for w in DURCHSAGE_WOERTER) and not n.author.bot:
+            if any(w in name for w in DURCHSAGE_WOERTER) and not n.author.bot \
+                    and (n.role_mentions or n.mention_everyone):     # nur mit @Member / @everyone pingen
                 text = n.clean_content or "Neue Durchsage"
                 await push.senden(push.uids_mit_sicht(n.channel) - {n.author.id}, "durchsagen",
                                   f"📢 Durchsage von {n.author.display_name}", text)

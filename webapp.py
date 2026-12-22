@@ -286,7 +286,8 @@ self.addEventListener('notificationclick', e => {
                 "datum": datum.isoformat(), "vorbei": datum < heute_berlin(),
                 "erstellt": n.created_at.isoformat(), "link": n.jump_url,
                 "teilnehmer": [{"id": str(t["id"]) if t["id"] else None, "name": t["name"] or "?", "pos": t["pos"]}
-                               for t in teilnehmer]}
+                               for t in teilnehmer],
+                "absagen": [{"id": str(x["id"]), "name": x["name"]} for x in self.h["lies_absagen"](n)] if not intern else []}
 
     async def api_ich(self, request):
         m = self.angemeldet(request)
@@ -351,8 +352,29 @@ self.addEventListener('notificationclick', e => {
             n = await ch.fetch_message(n.id)
             liste = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
             rest = [t for t in liste if not self.h["ist_person"](t, m)]
-            if len(rest) != len(liste):
-                n = await n.edit(embed=self.embed_bauer(n)(n, rest))
+            absagen = self.h["lies_absagen"](n)
+            ohne_mich = [x for x in absagen if x["id"] != m.id]
+            if len(rest) != len(liste) or len(ohne_mich) != len(absagen):
+                n = await n.edit(embed=self.embed_bauer(n)(n, rest, ohne_mich))
+        self.cache = (0, None)
+        return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    async def api_absagen(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        if "Internmatch" in (n.embeds[0].title or ""):
+            raise web.HTTPBadRequest(text="Beim Internmatch gibt es kein Absagen")
+        if self.termin_daten(n, ch, m.guild)["vorbei"]:
+            raise web.HTTPBadRequest(text="Der Termin ist schon vorbei")
+        async with self.sperre(n.id):
+            n = await ch.fetch_message(n.id)
+            liste = [t for t in self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
+                     if not self.h["ist_person"](t, m)]
+            absagen = [x for x in self.h["lies_absagen"](n) if x["id"] != m.id]
+            absagen.append({"id": m.id, "name": m.display_name})
+            n = await n.edit(embed=self.h["termin_embed_aus"](n, liste, absagen))
         self.cache = (0, None)
         return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
 
@@ -553,6 +575,7 @@ self.addEventListener('notificationclick', e => {
             web.post("/api/termine", self.api_termin_neu),
             web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
+            web.post("/api/termine/{tid}/absagen", self.api_absagen),
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
             web.get("/api/kader", self.api_kader),
             web.get("/api/statistik", self.api_statistik),
