@@ -112,6 +112,30 @@ def lies_absagen(nachricht):
     return absagen
 
 
+STARTELF_PRAEFIX = "Startelf · "
+STARTELF_MUSTER = re.compile(r"^(?P<slot>[A-Za-zÄÖÜäöü]+):\s+(?:\[(?P<name>.+?)\]\(https://discord\.com/users/(?P<id>\d+)\)|–)\s*$")
+
+
+def lies_startelf(nachricht):
+    """(formation, [{slot, id, name}]) aus dem Feld "Startelf · <Formation>" oder None."""
+    if not nachricht.embeds:
+        return None
+    for feld in nachricht.embeds[0].fields:
+        if feld.name.startswith(STARTELF_PRAEFIX):
+            plaetze = []
+            for zeile in (feld.value or "").splitlines():
+                t = STARTELF_MUSTER.match(zeile.strip())
+                if t:
+                    plaetze.append({"slot": t["slot"], "id": int(t["id"]) if t["id"] else None, "name": t["name"]})
+            return feld.name[len(STARTELF_PRAEFIX):], plaetze
+    return None
+
+
+def startelf_text(plaetze):
+    return "\n".join(f"{p['slot']}: [{sauberer_name(p['name'])}](https://discord.com/users/{p['id']})" if p["id"]
+                     else f"{p['slot']}: –" for p in plaetze)
+
+
 def absagen_text(absagen):
     return "\n".join(f"• [{sauberer_name(a['name'])}](https://discord.com/users/{a['id']})" for a in absagen)
 
@@ -155,7 +179,7 @@ async def anmeldung_abmelden(interaction, embed_bauer):
 #  SYSTEM 1: DEIN NORMALER MATCHDAY (!termin)
 # ==========================================
 
-def termin_embed(info_text, teilnehmer, absagen=()):
+def termin_embed(info_text, teilnehmer, absagen=(), startelf=None):
     embed = discord.Embed(
         title="📅 Fc Katalonia Matchday",
         description=f"ℹ️ **Termin:** {info_text}\n\nKlicke unten auf **Teilnehmen**, um dich einzutragen!",
@@ -164,15 +188,24 @@ def termin_embed(info_text, teilnehmer, absagen=()):
     embed.add_field(name="Aufstellung:", value=teilnehmer_text(teilnehmer) or "*Noch keine Anmeldungen*", inline=False)
     if absagen:
         embed.add_field(name=ABSAGE_FELD, value=absagen_text(absagen)[:1024], inline=False)
+    if startelf and startelf[1]:
+        embed.add_field(name=STARTELF_PRAEFIX + startelf[0], value=startelf_text(startelf[1])[:1024], inline=False)
     return embed
 
 
-def termin_embed_aus(nachricht, teilnehmer, absagen=None):
-    """Baut den Termin neu. Wer eingetragen ist, fliegt automatisch aus "Kann nicht"."""
+def termin_embed_aus(nachricht, teilnehmer, absagen=None, startelf=None):
+    """Baut den Termin neu. Wer eingetragen ist, fliegt automatisch aus "Kann nicht".
+    Wer sich austrägt, verliert seinen Platz in der Startelf (Platz bleibt leer)."""
     if absagen is None:
         absagen = lies_absagen(nachricht)
+    if startelf is None:
+        startelf = lies_startelf(nachricht)
     dabei = {t["id"] for t in teilnehmer if t["id"]}
-    return termin_embed(info_aus_nachricht(nachricht), teilnehmer, [a for a in absagen if a["id"] not in dabei])
+    if startelf:
+        startelf = (startelf[0], [p if p["id"] in dabei else {"slot": p["slot"], "id": None, "name": None}
+                                  for p in startelf[1]])
+    return termin_embed(info_aus_nachricht(nachricht), teilnehmer, [a for a in absagen if a["id"] not in dabei],
+                        startelf)
 
 
 class TurnierAnmeldungView(discord.ui.View):
@@ -215,7 +248,7 @@ def internmatch_embed(teilnehmer):
     return embed
 
 
-def internmatch_embed_aus(nachricht, teilnehmer, absagen=None):
+def internmatch_embed_aus(nachricht, teilnehmer, absagen=None, startelf=None):
     return internmatch_embed(teilnehmer)
 
 
@@ -630,7 +663,8 @@ richte_webapp_ein(bot, {
     "lies_teilnehmer": lies_teilnehmer, "namen_auffrischen": namen_auffrischen, "ist_person": ist_person,
     "info_aus_nachricht": info_aus_nachricht, "termin_embed": termin_embed, "termin_embed_aus": termin_embed_aus,
     "internmatch_embed_aus": internmatch_embed_aus, "termin_view": TurnierAnmeldungView,
-    "lies_absagen": lies_absagen,
+    "lies_absagen": lies_absagen, "lies_startelf": lies_startelf, "formationen": FORMATIONEN,
+    "erstelle_bild": erstelle_bild,
     "rollen_ping": lambda: f"<@&{ROLLEN_ID}>",
 })
 

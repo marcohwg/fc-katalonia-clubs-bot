@@ -79,7 +79,7 @@ const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu
 const app=document.getElementById('app');
 const PUSH_NAMEN={spieltage:'Neue Spieltage',erinnerung:'Erinnerung 1 Std. vorher (wenn eingetragen)',totw:'Team of the Week',level:'Eigener Level-Aufstieg',durchsagen:'Durchsagen'};
 S.push={status:'laedt',arten:{},schluessel:null};
-S.kader=null;S.durch=null;S.stat=null;S.steam='1';S.sart='tore';S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
+S.kader=null;S.editor=null;S.ed=null;S.suche=null;S.sucheWahl=new Set();S.durch=null;S.stat=null;S.steam='1';S.sart='tore';S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
 const istIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const istInstalliert=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function b64zuBytes(b){const p='='.repeat((4-b.length%4)%4);const r=atob((b+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
@@ -102,6 +102,28 @@ async function api(pfad,daten){
   return r.json();
 }
 const gruppe={TW:'TW',IV:'ABW',AV:'ABW',ZDM:'MF',ZM:'MF',ZOM:'MF','Flügel':'ST',ST:'ST'};
+const SLOT_POS={TW:'TW',IV:'IV',LV:'AV',RV:'AV',LZDM:'ZDM',RZDM:'ZDM',LZM:'ZM',RZM:'ZM',ZOM:'ZOM',LM:'Flügel',RM:'Flügel',LF:'Flügel',RF:'Flügel',ST:'ST'};
+function meinPlatz(t){return t.startelf&&t.startelf.plaetze.find(p=>p.id===S.ich.id)}
+function editorHtml(t){
+  const e=S.ed, forms=S.ich.formationen||{}, slots=forms[e.formation]||[];
+  const opt=(i,slot)=>{const andere=new Set(e.plaetze.filter((x,j)=>j!==i&&x));const pos=SLOT_POS[slot]||slot;
+    const l=[...t.teilnehmer].filter(x=>x.id&&!andere.has(x.id)).sort((a,b)=>(b.pos===pos)-(a.pos===pos)||a.name.localeCompare(b.name));
+    return `<option value="">– frei –</option>`+l.map(x=>`<option value="${x.id}" ${e.plaetze[i]===x.id?'selected':''}>${esc(x.name)} (${esc(x.pos)})${x.pos===pos?' ✓':''}</option>`).join('')};
+  return `<div class="liste" style="gap:8px"><div class="ueber" style="font-size:12px;color:var(--grau2)">AUFSTELLUNG FESTLEGEN</div>
+    <select data-formation="1" style="height:42px;border-radius:10px;background:var(--tief);color:var(--text);border:1px solid var(--rand);padding:0 10px;font-size:15px">${Object.keys(forms).map(f=>`<option ${f===e.formation?'selected':''}>${esc(f)}</option>`).join('')}</select>
+    ${slots.map((slot,i)=>`<label style="display:flex;align-items:center;gap:8px"><span style="width:52px;font-family:Oswald,sans-serif;color:var(--gold)">${slot}</span>
+      <select data-slot="${i}" style="flex:1;height:40px;border-radius:10px;background:var(--tief);color:var(--text);border:1px solid var(--rand);padding:0 8px;font-size:15px">${opt(i,slot)}</select></label>`).join('')}
+    <button class="knopf" data-autofill="1" style="flex:none;height:40px;font-size:14px">Automatisch nach Positionen füllen</button>
+    <div class="zeile"><button class="knopf" data-edzu="1">Abbrechen</button><button class="knopf gold" data-edspeichern="${t.id}">Speichern</button></div>
+    ${t.startelf?`<button class="knopf weg" data-edloeschen="${t.id}" style="flex:none;height:40px;font-size:14px">Aufstellung entfernen</button>`:''}</div>`;
+}
+function sucheHtml(t){
+  const z={};t.teilnehmer.forEach(x=>z[x.pos]=(z[x.pos]||0)+1);
+  return `<div class="liste" style="gap:8px"><div class="ueber" style="font-size:12px;color:var(--grau2)">SPIELER SUCHEN</div>
+    <div class="klein">Welche Positionen fehlen? Der Push geht nur an Leute mit dieser Haupt- oder Nebenposition, die sich noch nicht gemeldet haben – jeder höchstens einmal pro Termin.</div>
+    <div class="chips">${S.ich.positionen.map(p=>{const an=S.sucheWahl.has(p);return `<button class="pos" data-suchpos="${esc(p)}" style="border-color:${an?'var(--gold)':'var(--rand)'};background:${an?'#3A3018':'var(--tief)'};color:${an?'var(--hellgold)':'var(--text)'}">${esc(p)} <span style="opacity:.6">${z[p]||0}</span></button>`}).join('')}</div>
+    <div class="zeile"><button class="knopf" data-suchzu="1">Abbrechen</button><button class="knopf gold" data-suchsenden="${t.id}">Push senden</button></div></div>`;
+}
 function meinEintrag(t){return t.teilnehmer.find(x=>x.id===S.ich.id)}
 function meineAbsage(t){return (t.absagen||[]).some(x=>x.id===S.ich.id)}
 
@@ -119,12 +141,18 @@ function terminKarte(t){
     <div class="chips">${Object.entries(z).map(([k,v])=>`<span class="chip">${k} ${v}</span>`).join('')}</div>`;
   if(offen) h+=`<div class="liste">${t.teilnehmer.length?t.teilnehmer.map(x=>`<div><span>${esc(x.name)}${x.id===S.ich.id?' (du)':''}</span><b>${esc(x.pos)}</b></div>`).join(''):'<div class="klein">Noch niemand eingetragen</div>'}${(t.absagen||[]).length?`<div class="klein" style="margin-top:6px;display:block">Kann nicht (${t.absagen.length}): ${t.absagen.map(x=>esc(x.name)).join(', ')}</div>`:''}</div>`;
   if(waehlt) h+=`<div class="liste"><div class="ueber" style="font-size:12px;color:var(--grau2)">AUF WELCHER POSITION?</div><div class="chips">${S.ich.positionen.map(p=>`<button class="pos" data-ein="${t.id}" data-pos="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>`;
-  if(mein) h+=`<div class="dabei">✓ Du bist dabei als ${esc(mein.pos)}</div>`;
+  const platz=meinPlatz(t);
+  if(t.startelf&&(offen||platz)&&S.editor!==t.id) h+=`<img src="${t.startelf.bild}" alt="Aufstellung ${esc(t.startelf.formation)}" style="width:100%;border-radius:12px;display:block">`;
+  if(platz) h+=`<div class="dabei">⚽ Du spielst ${esc(platz.slot)} – Aufstellung steht</div>`;
+  else if(mein) h+=`<div class="dabei">✓ Du bist dabei als ${esc(mein.pos)}</div>`;
   if(abgesagt) h+=`<div class="dabei" style="background:#2A1820;border-color:#5A2A36;color:var(--rot)">✕ Du hast abgesagt</div>`;
   h+=`<div class="zeile"><button class="knopf" data-klapp="${t.id}">${S.offen===t.id?'Aufstellung zu':'Aufstellung'}</button>
     ${mein?`<button class="knopf weg" data-aus="${t.id}">Austragen</button>`:`<button class="knopf ${waehlt?'':'gold'}" data-waehl="${t.id}">${waehlt?'Abbrechen':abgesagt?'Doch dabei':'Eintragen'}</button>`}</div>
     ${!mein&&!abgesagt&&!waehlt&&t.art==='termin'?`<button class="knopf" data-absage="${t.id}" style="flex:none;height:40px;font-size:14px">Kann nicht</button>`:''}
-    ${S.ich.manager&&offen?`<button class="knopf weg" data-loeschen="${t.id}" style="flex:none;height:40px;font-size:14px">Termin löschen (Manager)</button>`:''}</article>`;
+    ${S.ich.manager&&t.art==='termin'&&warnung(t)?`<button class="knopf" data-suche="${t.id}" style="flex:none;height:40px;font-size:14px;border-color:var(--gold);color:var(--hellgold)">⚠️ ${warnung(t)} – Spieler suchen?</button>`:''}
+    ${S.editor===t.id?editorHtml(t):''}${S.suche===t.id?sucheHtml(t):''}
+    ${S.ich.manager&&offen&&S.editor!==t.id&&S.suche!==t.id?`<div class="zeile">${t.art==='termin'?`<button class="knopf" data-editor="${t.id}" style="height:40px;font-size:14px">${t.startelf?'Aufstellung ändern':'Aufstellung festlegen'}</button><button class="knopf" data-suche="${t.id}" style="height:40px;font-size:14px">Spieler suchen</button>`:''}</div>
+    <button class="knopf weg" data-loeschen="${t.id}" style="flex:none;height:40px;font-size:14px">Termin löschen (Manager)</button>`:''}</article>`;
   return h;
 }
 
@@ -136,6 +164,12 @@ function altKarte(t){
       <span class="chip" style="flex:none">${t.teilnehmer.length} waren dabei${mein?' · du auch':''}</span></div>
     ${offen?`<div class="liste">${t.teilnehmer.map(x=>`<div><span>${esc(x.name)}</span><b>${esc(x.pos)}</b></div>`).join('')||'<div class="klein">Niemand eingetragen</div>'}</div>`:''}
     <button class="knopf" data-klapp="${t.id}" style="flex:none">${offen?'Aufstellung zu':'Aufstellung ansehen'}</button></article>`;
+}
+function warnung(t){
+  if(!t.beginn||S.suche===t.id)return '';const bis=(new Date(t.beginn)-Date.now())/60000;
+  if(bis<0||bis>120)return '';
+  const tw=t.teilnehmer.filter(x=>x.pos==='TW').length;
+  if(!tw)return 'Noch kein TW';if(t.teilnehmer.length<11)return `Erst ${t.teilnehmer.length}/11`;return '';
 }
 function seiteHome(){
   const naechster=S.termine.find(t=>!t.vorbei);
@@ -282,6 +316,11 @@ function zeichnen(){
 async function termineLaden(){try{S.termine=(await api('/api/termine')).termine}catch(e){toast(e.message)}zeichnen()}
 function terminErsetzen(t){S.termine=S.termine.map(x=>x.id===t.id?t:x)}
 
+app.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.formation){S.ed={formation:el.value,plaetze:[]};zeichnen()}
+  if(el.dataset.slot!==undefined){S.ed.plaetze[+el.dataset.slot]=el.value||null;zeichnen()}
+});
 app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||S.laedt)return;
   const d=b.dataset;
@@ -289,6 +328,19 @@ app.addEventListener('click',async e=>{
     if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Home')durchLaden();if(d.tab==='Kader')kaderLaden();else if(d.tab==='Statistik')statLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
     if(d.kpos){S.kpos=d.kpos;zeichnen();return}
+    if(d.editor){const t=S.termine.find(x=>x.id===d.editor);const forms=Object.keys(S.ich.formationen||{});
+      const f=t.startelf&&forms.includes(t.startelf.formation)?t.startelf.formation:forms.includes('4-3-3')?'4-3-3':forms[0];
+      S.ed={formation:f,plaetze:t.startelf&&t.startelf.formation===f?t.startelf.plaetze.map(p=>p.id):[]};S.editor=d.editor;S.suche=null;zeichnen();return}
+    if(d.edzu){S.editor=null;zeichnen();return}
+    if(d.autofill){const t=S.termine.find(x=>x.id===S.editor);const slots=S.ich.formationen[S.ed.formation];const frei=[...t.teilnehmer].filter(x=>x.id);
+      const pl=slots.map(()=>null);
+      slots.forEach((sl,i)=>{const k=frei.findIndex(x=>x.pos===SLOT_POS[sl]);if(k>=0){pl[i]=frei[k].id;frei.splice(k,1)}});
+      slots.forEach((sl,i)=>{if(!pl[i]){const k=frei.findIndex(x=>gruppe[x.pos]===gruppe[SLOT_POS[sl]]);if(k>=0){pl[i]=frei[k].id;frei.splice(k,1)}}});
+      S.ed.plaetze=pl;zeichnen();return}
+    if(d.suche){const t=S.termine.find(x=>x.id===d.suche);S.suche=d.suche;S.editor=null;S.offen=d.suche;
+      S.sucheWahl=new Set(t.teilnehmer.some(x=>x.pos==='TW')?[]:['TW']);zeichnen();return}
+    if(d.suchzu){S.suche=null;zeichnen();return}
+    if(d.suchpos){S.sucheWahl.has(d.suchpos)?S.sucheWahl.delete(d.suchpos):S.sucheWahl.add(d.suchpos);zeichnen();return}
     if(d.durchalle){S.durchAlle=!S.durchAlle;zeichnen();return}
     if(d.steam){S.steam=d.steam;S.stat=null;zeichnen();statLaden();return}
     if(d.sart){S.sart=d.sart;zeichnen();return}
@@ -320,6 +372,10 @@ app.addEventListener('click',async e=>{
     if(d.loeschen){if(!confirm('Termin wirklich löschen? Er verschwindet auch in Discord, mit allen Anmeldungen.')){S.laedt=false;b.disabled=false;return}
       await api(`/api/termine/${d.loeschen}/loeschen`,{});S.termine=S.termine.filter(x=>x.id!==d.loeschen);toast('Termin gelöscht')}
     if(d.absage){const r=await api(`/api/termine/${d.absage}/absagen`,{});terminErsetzen(r.termin);toast('Abgesagt – die Manager sehen es')}
+    if(d.edspeichern){const r=await api(`/api/termine/${d.edspeichern}/startelf`,{formation:S.ed.formation,plaetze:S.ed.plaetze});terminErsetzen(r.termin);S.editor=null;toast('Aufstellung gespeichert')}
+    if(d.edloeschen){const r=await api(`/api/termine/${d.edloeschen}/startelf`,{loeschen:true});terminErsetzen(r.termin);S.editor=null;toast('Aufstellung entfernt')}
+    if(d.suchsenden){if(!S.sucheWahl.size){toast('Bitte eine Position wählen')}else{const r=await api(`/api/termine/${d.suchsenden}/suche`,{positionen:[...S.sucheWahl]});
+      S.suche=null;toast(r.passend?`Push an ${r.passend} passende Spieler geschickt`:'Niemand Passendes gefunden, der sich noch nicht gemeldet hat')}}
     if(d.aus){const r=await api(`/api/termine/${d.aus}/austragen`,{});terminErsetzen(r.termin);toast('Ausgetragen')}
     if(d.anlegen){const info=document.getElementById('info').value.trim();if(!info){toast('Bitte eintragen, wann und was');S.laedt=false;b.disabled=false;return}
       const r=await api('/api/termine',{team:S.neuTeam,info});S.termine.unshift(r.termin);S.neu=false;toast('Termin angelegt – Discord ist gepingt')}

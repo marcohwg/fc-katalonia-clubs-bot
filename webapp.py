@@ -39,6 +39,10 @@ TERMIN_TAGE = 10                       # so alte Termine werden noch gezeigt
 TERMIN_CHANNEL_WORT = "spieltag"       # Channels, deren Name das enthält, werden nach Terminen durchsucht
 POSITIONEN = ["TW", "IV", "AV", "ZDM", "ZM", "ZOM", "Flügel", "ST"]
 DISCORD_API = "https://discord.com/api/v10"
+SLOT_ZU_POS = {"TW": "TW", "IV": "IV", "LV": "AV", "RV": "AV", "LZDM": "ZDM", "RZDM": "ZDM", "LZM": "ZM",
+               "RZM": "ZM", "ZOM": "ZOM", "LM": "Flügel", "RM": "Flügel", "LF": "Flügel", "RF": "Flügel", "ST": "ST"}
+POS_ZU_ROLLEN = {"TW": ["TW"], "IV": ["IV"], "AV": ["LV", "RV"], "ZDM": ["ZDM"], "ZM": ["ZM"], "ZOM": ["ZOM"],
+                 "Flügel": ["LF", "RF"], "ST": ["ST"]}
 
 
 def _schluessel():
@@ -135,6 +139,8 @@ class HubApp:
         self.cache = (0, None)
         self.push = None
         self.durchsagen_cache = (0, [])
+        self.bild_cache = {}
+        self.gesucht = {}
         from kader_dienst import KaderDienst
         self.kader = KaderDienst(bot)
 
@@ -287,7 +293,27 @@ self.addEventListener('notificationclick', e => {
                 "erstellt": n.created_at.isoformat(), "link": n.jump_url,
                 "teilnehmer": [{"id": str(t["id"]) if t["id"] else None, "name": t["name"] or "?", "pos": t["pos"]}
                                for t in teilnehmer],
-                "absagen": [{"id": str(x["id"]), "name": x["name"]} for x in self.h["lies_absagen"](n)] if not intern else []}
+                "absagen": [{"id": str(x["id"]), "name": x["name"]} for x in self.h["lies_absagen"](n)] if not intern else [],
+                "startelf": self.startelf_daten(n) if not intern else None,
+                "beginn": self.beginn(info, datum) if not intern else None}
+
+    def startelf_daten(self, n):
+        se = self.h["lies_startelf"](n)
+        if not se:
+            return None
+        return {"formation": se[0], "plaetze": [{"slot": p["slot"], "pos": SLOT_ZU_POS.get(p["slot"], p["slot"]),
+                                                 "id": str(p["id"]) if p["id"] else None, "name": p["name"]}
+                                                for p in se[1]],
+                "bild": f"/api/termine/{n.channel.id}-{n.id}/startelf.png?v={abs(hash(str(se))) % 10**8}"}
+
+    @staticmethod
+    def beginn(info, datum):
+        from push_dienst import termin_uhrzeit
+        uhr = termin_uhrzeit(info)
+        if not uhr:
+            return None
+        from zoneinfo import ZoneInfo
+        return datetime(datum.year, datum.month, datum.day, uhr[0], uhr[1], tzinfo=ZoneInfo("Europe/Berlin")).isoformat()
 
     async def api_ich(self, request):
         m = self.angemeldet(request)
@@ -297,7 +323,9 @@ self.addEventListener('notificationclick', e => {
         return web.json_response({"angemeldet": True, "id": str(m.id), "name": m.display_name,
                                   "avatar": m.display_avatar.replace(size=128).url,
                                   "manager": ist_manager(m), "haupt": haupt, "neben": neben,
-                                  "positionen": POSITIONEN})
+                                  "positionen": POSITIONEN,
+                                  "formationen": {f: [sl for sl, _x, _y in slots] for f, slots in self.h["formationen"].items()}
+                                  if self.h.get("formationen") else {}})
 
     async def api_termine(self, request):
         m = self.angemeldet(request)
@@ -377,6 +405,93 @@ self.addEventListener('notificationclick', e => {
             n = await n.edit(embed=self.h["termin_embed_aus"](n, liste, absagen))
         self.cache = (0, None)
         return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    async def api_startelf(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        if not ist_manager(m):
+            raise web.HTTPForbidden(text="Nur Manager können die Aufstellung festlegen")
+        daten = await request.json()
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        if "Matchday" not in (n.embeds[0].title or ""):
+            raise web.HTTPBadRequest(text="Aufstellung geht nur bei Spieltagen")
+        async with self.sperre(n.id):
+            n = await ch.fetch_message(n.id)
+            liste = self.h["namen_auffrischen"](self.h["lies_teilnehmer"](n), m.guild)
+            if daten.get("loeschen"):
+                startelf = ("", [])
+                embed = self.h["termin_embed_aus"](n, liste, None, startelf)
+            else:
+                formation = daten.get("formation")
+                slots = self.h["formationen"].get(formation)
+                if not slots:
+                    raise web.HTTPBadRequest(text="Formation unbekannt")
+                namen = {t["id"]: t["name"] for t in liste if t["id"]}
+                ids = list(daten.get("plaetze") or [])[:len(slots)]
+                ids += [None] * (len(slots) - len(ids))
+                plaetze, vergeben = [], set()
+                for (slot, _x, _y), uid in zip(slots, ids):
+                    uid = int(uid) if uid else None
+                    if uid and (uid not in namen or uid in vergeben):
+                        uid = None
+                    if uid:
+                        vergeben.add(uid)
+                    plaetze.append({"slot": slot, "id": uid, "name": namen.get(uid) if uid else None})
+                embed = self.h["termin_embed_aus"](n, liste, None, (formation, plaetze))
+            n = await n.edit(embed=embed)
+        self.cache = (0, None)
+        return web.json_response({"ok": True, "termin": self.termin_daten(n, ch, m.guild)})
+
+    async def api_startelf_bild(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        se = self.h["lies_startelf"](n)
+        if not se or se[0] not in self.h["formationen"]:
+            raise web.HTTPNotFound()
+        schluessel = (n.id, str(se))
+        if self.bild_cache.get("k") != schluessel:
+            spieler = [(slot, x, y, p["name"]) for (slot, x, y), p in zip(self.h["formationen"][se[0]], se[1])]
+            puffer = await asyncio.to_thread(self.h["erstelle_bild"], se[0], spieler)
+            self.bild_cache = {"k": schluessel, "daten": puffer.getvalue()}
+        return web.Response(body=self.bild_cache["daten"], content_type="image/png",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    async def api_suche(self, request):
+        """Manager: Push an alle, die eine der Positionen spielen und sich noch nicht gemeldet haben."""
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        if not ist_manager(m):
+            raise web.HTTPForbidden(text="Nur Manager können Spieler suchen")
+        if self.push is None or not self.push.bereit.is_set():
+            raise web.HTTPServiceUnavailable(text="Push startet gerade – gleich nochmal")
+        positionen = [p for p in (await request.json()).get("positionen", []) if p in POS_ZU_ROLLEN]
+        if not positionen:
+            raise web.HTTPBadRequest(text="Bitte mindestens eine Position wählen")
+        n, ch = await self.nachricht_holen(m, request.match_info["tid"])
+        d = self.termin_daten(n, ch, m.guild)
+        if d["vorbei"]:
+            raise web.HTTPBadRequest(text="Der Termin ist schon vorbei")
+        gemeldet = {int(x["id"]) for x in d["teilnehmer"] + d["absagen"] if x["id"]}
+        kuerzel = {k for p in positionen for k in POS_ZU_ROLLEN[p]}
+        schon = self.gesucht.setdefault(d["id"], set())
+        ziele = set()
+        for mitglied in m.guild.members:
+            if mitglied.bot or mitglied.id in gemeldet or mitglied.id in schon:
+                continue
+            haupt, neben = positionen_von(mitglied)
+            if not ({haupt} | set(neben)) & kuerzel or not ch.permissions_for(mitglied).view_channel:
+                continue
+            ziele.add(mitglied.id)
+        team = "FC Katalonia 2" if d["team"] == "2" else "FC Katalonia"
+        gesendet = await self.push.senden(ziele, "spieltage", f"🔎 {' / '.join(positionen)} gesucht – {team}",
+                                          f"{d['info']}\nKannst du? Jetzt eintragen!") if ziele else 0
+        schon.update(ziele)
+        print(f"[Hub] Spieler suchen ({', '.join(positionen)}) von {m.display_name}: {len(ziele)} passend, {gesendet} Geräte")
+        return web.json_response({"ok": True, "passend": len(ziele), "geraete": gesendet})
 
     async def api_termin_neu(self, request):
         m = self.angemeldet(request)
@@ -576,6 +691,9 @@ self.addEventListener('notificationclick', e => {
             web.post("/api/termine/{tid}/eintragen", self.api_eintragen),
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
             web.post("/api/termine/{tid}/absagen", self.api_absagen),
+            web.post("/api/termine/{tid}/startelf", self.api_startelf),
+            web.get("/api/termine/{tid}/startelf.png", self.api_startelf_bild),
+            web.post("/api/termine/{tid}/suche", self.api_suche),
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
             web.get("/api/kader", self.api_kader),
             web.get("/api/statistik", self.api_statistik),
