@@ -542,7 +542,8 @@ self.addEventListener('notificationclick', e => {
         karten = await self.kader.laden(m.guild)
         psns = await self.meine_psn(m)
         namen = {m.display_name.lower(), m.name.lower()}
-        ich = next((k["id"] for k in karten if k["psn"].lower() in psns), None) or \
+        ich = next((k["id"] for k in karten if k.get("discord") == str(m.id)), None) or \
+            next((k["id"] for k in karten if k["psn"].lower() in psns), None) or \
             next((k["id"] for k in karten if k["psn"].lower() in namen or k["name"].lower() in namen), None)
         return web.json_response({"karten": karten, "ich": ich})
 

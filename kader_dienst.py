@@ -9,7 +9,7 @@ import discord
 
 import ea_statistik
 import wochenwertung as ww
-from karten import INFO_MUSTER, POSITIONEN, UEBERSICHT_MARKE, karten_forum
+from karten import INFO_MUSTER, POSITIONEN, UEBERSICHT_MARKE, discord_id_aus, karten_forum
 
 CACHE_SEKUNDEN = 300
 
@@ -124,7 +124,9 @@ class KaderDienst:
             raritaet = re.search(r"Rarität \*\*([^*]+)\*\*", start.content)
             anhang = start.attachments[0]
             self.anhaenge[t.id] = anhang
+            did = discord_id_aus(start.content)
             karten.append({"id": str(t.id), "name": t.name, "psn": treffer["psn"], "pos": pos,
+                           "discord": str(did) if did else None,
                            "raritaet": raritaet[1] if raritaet else "",
                            "bild": f"/api/karte/{t.id}.jpg?v={anhang.id}", "link": t.jump_url})
         return karten

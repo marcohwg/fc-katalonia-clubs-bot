@@ -31,6 +31,12 @@ POSITIONEN = ["TW", "ABW", "MF", "ST"]
 UEBERSICHT_MARKE = "📋 KADER-ÜBERSICHT"
 UEBERSICHT_TAG = "📋 Übersicht"
 INFO_MUSTER = re.compile(r"PSN: `(?P<psn>[^`]+)`.*?Foto: (?P<foto>\d+)", re.S)
+DISCORD_MUSTER = re.compile(r"Discord: (\d+)")
+
+
+def discord_id_aus(inhalt):
+    t = DISCORD_MUSTER.search(inhalt or "")
+    return int(t[1]) if t else None
 
 
 def karten_forum(guild):
@@ -50,10 +56,10 @@ def tag_fuer(forum, position):
     return None
 
 
-def info_text(psn, level, foto_id):
+def info_text(psn, level, foto_id, discord_id=None):
     titel = LEVEL[level - 1][1]
     return (f"🎴 **Level {level} – {titel}** · Rarität **{RARITAETEN[level][0].title()}**\n"
-            f"-# PSN: `{psn}` · Foto: {foto_id}")
+            f"-# PSN: `{psn}` · Foto: {foto_id}" + (f" · Discord: {discord_id}" if discord_id else ""))
 
 
 def spieler_summen(alle, psn):
@@ -171,7 +177,7 @@ class Karten:
             position = next((tg.name.upper().split()[-1] for tg in thread.applied_tags
                              if tg.name.upper().split()[-1] in POSITIONEN), "MF")
             datei, level = await self.karte_rendern(foto, thread.name, psn, position, alle)
-            await start.edit(content=info_text(psn, level, foto_id), attachments=[datei])
+            await start.edit(content=info_text(psn, level, foto_id, discord_id_aus(start.content)), attachments=[datei])
             neu += 1
             if level > alt_level:
                 aufstiege += 1
@@ -202,11 +208,13 @@ def richte_karten_ein(bot):
     @bot.tree.command(name="karte", description="Spielerkarte aus einem KI-Bild erstellen (nur Manager)")
     @app_commands.describe(spieler="PSN-Name des Spielers", bild="Das KI-Bild (hochkant am besten)",
                            position="Position für den Tag im Forum",
-                           name="Name auf der Karte (sonst der PSN-Name)")
+                           name="Name auf der Karte (sonst der PSN-Name)",
+                           mitglied="Discord-Account des Spielers (damit die App seine Karte findet)")
+    @app_commands.rename(mitglied="discord")
     @app_commands.choices(position=[app_commands.Choice(name=p, value=p) for p in POSITIONEN])
     @app_commands.autocomplete(spieler=psn_vorschlaege)
     async def karte(interaction: discord.Interaction, spieler: str, bild: discord.Attachment,
-                    position: app_commands.Choice[str], name: str = None):
+                    position: app_commands.Choice[str], name: str = None, mitglied: discord.Member = None):
         if not ist_manager(interaction.user):
             await interaction.response.send_message("❌ Das dürfen nur Manager.", ephemeral=True)
             return
@@ -231,9 +239,9 @@ def richte_karten_ein(bot):
         alle = await karten.wertung.alle_spiele(guild)
         datei, level = await karten.karte_rendern(foto, anzeigename, spieler, position.value, alle)
         tag = tag_fuer(forum, position.value)
-        inhalt = info_text(spieler, level, gesichert.id)
-
         vorhanden = next((k for k in await karten.alle_karten(forum) if k[2].lower() == spieler.lower()), None)
+        discord_id = mitglied.id if mitglied else (discord_id_aus(vorhanden[1].content) if vorhanden else None)
+        inhalt = info_text(spieler, level, gesichert.id, discord_id)
         if vorhanden:
             thread, start = vorhanden[0], vorhanden[1]
             await start.edit(content=inhalt, attachments=[datei])
