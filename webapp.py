@@ -451,10 +451,11 @@ self.addEventListener('notificationclick', e => {
         se = self.h["lies_startelf"](n)
         if not se or se[0] not in self.h["formationen"]:
             raise web.HTTPNotFound()
-        schluessel = (n.id, str(se))
+        schluessel = (n.id, str(se), ch.id)
         if self.bild_cache.get("k") != schluessel:
             spieler = [(slot, x, y, p["name"]) for (slot, x, y), p in zip(self.h["formationen"][se[0]], se[1])]
-            puffer = await asyncio.to_thread(self.h["erstelle_bild"], se[0], spieler)
+            team = "FC Katalonia 2" if team_von_channel(ch) == "2" else "FC Katalonia"
+            puffer = await asyncio.to_thread(self.h["erstelle_bild"], se[0], spieler, team)
             self.bild_cache = {"k": schluessel, "daten": puffer.getvalue()}
         return web.Response(body=self.bild_cache["daten"], content_type="image/png",
                             headers={"Cache-Control": "private, max-age=86400"})

@@ -580,7 +580,8 @@ class AufstellungBuilder(discord.ui.View):
                 for (pos, x, y), m in zip(FORMATIONEN[self.formation], self.auswahl)
             ]
             # Im Hintergrund zeichnen, damit der Bot währenddessen nicht hängt
-            bild = await asyncio.to_thread(erstelle_bild, self.formation, spieler)
+            team = "FC Katalonia 2" if re.search(r"2\W*$", getattr(interaction.channel, "name", "")) else "FC Katalonia"
+            bild = await asyncio.to_thread(erstelle_bild, self.formation, spieler, team)
             datei = discord.File(bild, filename="aufstellung.png")
             embed.set_image(url="attachment://aufstellung.png")
         except Exception as fehler:

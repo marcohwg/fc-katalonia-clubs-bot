@@ -124,11 +124,11 @@ def wappen_einfuegen(bild, mitte, groesse):
     bild.alpha_composite(w, (int(mitte[0] - groesse / 2), int(mitte[1] - groesse / 2)))
 
 
-def kopfzeile(bild, formation):
+def kopfzeile(bild, formation, team="FC KATALONIA"):
     wappen_einfuegen(bild, (175 * S, 170 * S), 290 * S)
     d = ImageDraw.Draw(bild)
     mitte_x = 650 * S
-    gold_text(bild, (mitte_x, 120 * S), "FC KATALONIA", schrift(SCHRIFT_TITEL, 76 * S))
+    gold_text(bild, (mitte_x, 120 * S), team.upper(), schrift(SCHRIFT_TITEL, (76 if len(team) <= 12 else 66) * S))
 
     f = schrift(SCHRIFT_TITEL, 38 * S)
     text = formation.upper()
@@ -258,12 +258,12 @@ def kuerzen(text, max_laenge=14):
     return text if len(text) <= max_laenge else text[: max_laenge - 1] + "…"
 
 
-def erstelle_bild(formation: str, spieler: list) -> io.BytesIO:
+def erstelle_bild(formation: str, spieler: list, team: str = "FC Katalonia") -> io.BytesIO:
     """spieler: Liste von (position, x, y, name). x/y von 0 bis 1, y=0 ist vorne."""
     bild = hintergrund()
     rahmen(bild)
     spielfeld(bild)
-    kopfzeile(bild, formation)
+    kopfzeile(bild, formation, team)
 
     g = 122 * S
     plaetze = []
