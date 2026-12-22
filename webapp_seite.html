@@ -292,6 +292,9 @@ function pushAbschnitt(){
   if(p.status==='laedt') inhalt='<div class="klein">Wird geprüft …</div>';
   else if(p.status==='ios') inhalt='<div class="klein" style="font-size:14px;line-height:1.5">Am iPhone gehen Push-Nachrichten nur in der installierten App: in Safari <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann die App über das Wappen-Icon öffnen und hier aktivieren.</div>';
   else if(p.status==='nein') inhalt='<div class="klein">Dieser Browser kann keine Push-Nachrichten. Am Handy: Chrome (Android) oder die installierte App (iPhone).</div>';
+  else if(p.status==='fehlschlag') inhalt=`<div class="klein" style="font-size:14px;line-height:1.55">Die Erlaubnis ist da, aber das Handy konnte sich nicht beim Push-Dienst anmelden. Meist hilft: App ganz schließen, <b>Chrome</b> aktualisieren (Play Store) und nochmal versuchen. Auf Handys ohne Google-Dienste (z. B. neuere Huawei) geht Push leider nicht.</div>
+    <div class="klein" style="font-family:monospace;font-size:11px;word-break:break-all">${esc(p.fehler)} · ${esc(navigator.userAgent.match(/(Chrome|SamsungBrowser|Firefox|Edg)\/[\d.]+/)?.[0]||'')}</div>
+    <button class="knopf gold" data-pushan="1" style="flex:none">Nochmal versuchen</button>`;
   else if(p.status==='keinefrage') inhalt=`<div class="klein" style="font-size:14px;line-height:1.55">Dein Handy hat die Frage nach Benachrichtigungen nicht angezeigt. So erlaubst du sie:<br>
     ${istIOS?'<b>Einstellungen → Mitteilungen → Katalonia</b> → Mitteilungen erlauben.':
     '<b>1.</b> App-Icon <b>lange drücken</b> → <b>App-Info</b> (ⓘ) → <b>Benachrichtigungen</b> → einschalten.<br><b>2.</b> Falls es dort nichts gibt: <b>Chrome</b> öffnen → <b>⋮</b> → <b>Einstellungen</b> → <b>Website-Einstellungen</b> → <b>Benachrichtigungen</b> → oben einschalten, <b>„Leisere Benachrichtigungsanfragen“ ausschalten</b> und bei katalonia-hub.onrender.com <b>Zulassen</b>.<br><b>3.</b> Android selbst: <b>Einstellungen → Apps → Chrome → Benachrichtigungen</b> → an.'}
@@ -357,14 +360,16 @@ app.addEventListener('click',async e=>{
     if(d.neuteam){S.neuTeam=d.neuteam;const v=document.getElementById('info')?.value;zeichnen();if(v)document.getElementById('info').value=v;return}
     if(d.neu){S.neu=d.neu==='1';S.neuTeam=S.neuTeam||'1';zeichnen();return}
     if(d.pushan){
-      const erlaubt=await Notification.requestPermission();
+      let erlaubt;
+      try{erlaubt=await Notification.requestPermission()}catch(err){S.push.status='fehlschlag';S.push.fehler='requestPermission: '+err.message;zeichnen();return}
       if(erlaubt!=='granted'){S.push.status=erlaubt==='denied'?'blockiert':'keinefrage';zeichnen();return}
       S.laedt=true;
       try{if(!S.push.schluessel){const i=await api('/api/push');S.push.schluessel=i.schluessel}
-        const reg=await navigator.serviceWorker.ready;
-        const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64zuBytes(S.push.schluessel)});
+        const mitFrist=(p,ms,was)=>Promise.race([p,new Promise((_,n)=>setTimeout(()=>n(new Error(was+' antwortet nicht')),ms))]);
+        const reg=await mitFrist(navigator.serviceWorker.ready,8000,'Service Worker');
+        const sub=await mitFrist(reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64zuBytes(S.push.schluessel)}),15000,'Push-Dienst des Handys');
         const r=await api('/api/push/abo',{abo:sub.toJSON()});S.push.arten=r.arten;S.push.status='an';toast('Push ist an – schick dir einen Test')}
-      catch(err){toast('Push ging nicht: '+err.message)}
+      catch(err){S.push.status='fehlschlag';S.push.fehler=(err&&(err.name+': '+err.message))||String(err)}
       S.laedt=false;zeichnen();return}
     if(d.pushneu){S.push.status='laedt';zeichnen();await pushStatus();zeichnen();return}
     S.laedt=true;b.disabled=true;
