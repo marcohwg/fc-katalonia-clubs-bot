@@ -134,6 +134,7 @@ class HubApp:
         self.oauth_status = {}
         self.cache = (0, None)
         self.push = None
+        self.durchsagen_cache = (0, [])
         from kader_dienst import KaderDienst
         self.kader = KaderDienst(bot)
 
@@ -420,6 +421,34 @@ self.addEventListener('notificationclick', e => {
         return web.Response(body=daten, content_type="image/jpeg",
                             headers={"Cache-Control": "private, max-age=604800"})
 
+    # ---------- Durchsagen ----------
+    async def api_durchsagen(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        from push_dienst import DURCHSAGE_WOERTER
+        if time.time() - self.durchsagen_cache[0] < 30:
+            daten = self.durchsagen_cache[1]
+        else:
+            daten = []
+            for ch in m.guild.text_channels:
+                if not any(w in ch.name.lower() for w in DURCHSAGE_WOERTER):
+                    continue
+                if not ch.permissions_for(m.guild.me).read_message_history:
+                    continue
+                async for n in ch.history(limit=10):
+                    text = n.clean_content.strip()
+                    if not text and n.embeds:
+                        text = "\n".join(x for x in (n.embeds[0].title, n.embeds[0].description) if x)
+                    if not text:
+                        continue
+                    daten.append({"channel_id": ch.id, "von": n.author.display_name, "text": text[:1500],
+                                  "zeit": n.created_at.isoformat(), "link": n.jump_url})
+            daten.sort(key=lambda d: d["zeit"], reverse=True)
+            self.durchsagen_cache = (time.time(), daten)
+        sichtbar = [d for d in daten if (c := m.guild.get_channel(d["channel_id"])) and c.permissions_for(m).view_channel]
+        return web.json_response({"durchsagen": sichtbar[:5]})
+
     # ---------- Statistik ----------
     async def api_statistik(self, request):
         m = self.angemeldet(request)
@@ -527,6 +556,7 @@ self.addEventListener('notificationclick', e => {
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
             web.get("/api/kader", self.api_kader),
             web.get("/api/statistik", self.api_statistik),
+            web.get("/api/durchsagen", self.api_durchsagen),
             web.get("/api/karte/{tid}.jpg", self.api_karte_bild),
             web.get("/api/push", self.api_push),
             web.post("/api/push/abo", self.api_push_abo),

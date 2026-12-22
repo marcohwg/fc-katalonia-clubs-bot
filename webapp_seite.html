@@ -79,7 +79,7 @@ const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu
 const app=document.getElementById('app');
 const PUSH_NAMEN={spieltage:'Neue Spieltage',erinnerung:'Erinnerung 1 Std. vorher (wenn eingetragen)',totw:'Team of the Week',level:'Eigener Level-Aufstieg',durchsagen:'Durchsagen'};
 S.push={status:'laedt',arten:{},schluessel:null};
-S.kader=null;S.stat=null;S.steam='1';S.sart='tore';S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
+S.kader=null;S.durch=null;S.stat=null;S.steam='1';S.sart='tore';S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
 const istIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const istInstalliert=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function b64zuBytes(b){const p='='.repeat((4-b.length%4)%4);const r=atob((b+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
@@ -139,8 +139,21 @@ function seiteHome(){
   return `<header class="kopf"><div style="display:flex;align-items:center;gap:12px"><img src="/icon-192.png" alt="" style="width:44px;height:44px;border-radius:10px"><div><div style="font-family:Cinzel,serif;font-weight:900;font-size:20px;color:var(--gold)">KATALONIA HUB</div><div class="klein" style="font-size:13px">Hallo ${esc(S.ich.name)}</div></div></div></header>
   <main><div class="ueber" style="padding:4px 2px 0">NEUESTER SPIELTAG</div>
   ${naechster?terminKarte(naechster):'<div class="panel leer">Gerade ist kein kommender Spieltag angelegt.</div>'}
+  ${durchsagePanel()}
   ${levelPanel()}</main>`;
 }
+function wann(iso){const d=new Date(iso),min=Math.round((Date.now()-d)/60000);
+  if(min<60)return `vor ${Math.max(min,1)} Min.`;if(min<1440)return `vor ${Math.round(min/60)} Std.`;
+  return d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'})}
+function durchsagePanel(){
+  if(!S.durch||!S.durch.length) return '';
+  const d=S.durch[0], alle=S.durchAlle;
+  const eins=x=>`<div style="display:flex;flex-direction:column;gap:4px"><div class="klein" style="color:#A9B4FF">${esc(x.von)} · ${wann(x.zeit)}</div><div style="font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word">${esc(x.text)}</div></div>`;
+  return `<section class="panel" style="background:#1B2150;border-color:#4A55C8"><div style="display:flex;justify-content:space-between;align-items:center"><div class="ueber" style="color:#A9B4FF">📢 DURCHSAGE</div>
+    ${S.durch.length>1?`<button data-durchalle="1" style="border:0;background:none;color:#A9B4FF;font-size:13px">${alle?'Weniger':'Ältere ('+(S.durch.length-1)+')'}</button>`:''}</div>
+    ${(alle?S.durch:[d]).map(eins).join('<div style="border-top:1px solid #4A55C8"></div>')}</section>`;
+}
+async function durchLaden(){try{S.durch=(await api('/api/durchsagen')).durchsagen}catch(e){}zeichnen()}
 function levelPanel(){
   if(!S.kader) return '';
   const k=S.kader.find(x=>x.id===S.ich_karte);
@@ -270,9 +283,10 @@ app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||S.laedt)return;
   const d=b.dataset;
   try{
-    if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Kader')kaderLaden();else if(d.tab==='Statistik')statLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
+    if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Home')durchLaden();if(d.tab==='Kader')kaderLaden();else if(d.tab==='Statistik')statLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
     if(d.kpos){S.kpos=d.kpos;zeichnen();return}
+    if(d.durchalle){S.durchAlle=!S.durchAlle;zeichnen();return}
     if(d.steam){S.steam=d.steam;S.stat=null;zeichnen();statLaden();return}
     if(d.sart){S.sart=d.sart;zeichnen();return}
     if(d.karte){S.tab='Kader';S.karte=d.karte;S.gedreht=false;window.scrollTo(0,0);zeichnen();return}
@@ -312,8 +326,8 @@ app.addEventListener('click',async e=>{
 (async()=>{
   if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
   try{const i=await api('/api/ich');S.ich=i.angemeldet?i:null}catch(e){}
-  if(S.ich){await termineLaden();pushStatus();kaderLaden()}else zeichnen();
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich)termineLaden()});
+  if(S.ich){await termineLaden();pushStatus();kaderLaden();durchLaden()}else zeichnen();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich){termineLaden();durchLaden()}});
 })();
 </script>
 </body>
