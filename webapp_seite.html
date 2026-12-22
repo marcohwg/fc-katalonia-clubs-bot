@@ -79,7 +79,7 @@ const S={ich:null,termine:[],tab:'Home',filter:'Alle',waehlt:null,offen:null,neu
 const app=document.getElementById('app');
 const PUSH_NAMEN={spieltage:'Neue Spieltage',erinnerung:'Erinnerung 1 Std. vorher (wenn eingetragen)',totw:'Team of the Week',level:'Eigener Level-Aufstieg',durchsagen:'Durchsagen'};
 S.push={status:'laedt',arten:{},schluessel:null};
-S.kader=null;S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
+S.kader=null;S.stat=null;S.steam='1';S.sart='tore';S.ich_karte=null;S.karte=null;S.gedreht=false;S.kpos='Alle';
 const istIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const istInstalliert=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function b64zuBytes(b){const p='='.repeat((4-b.length%4)%4);const r=atob((b+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
@@ -182,6 +182,32 @@ function seiteKarte(){
   ${k.naechstes?`<div class="klein">Noch ${k.naechstes.ab-k.spiele} Spiele bis Level ${k.level+1} – ${esc(k.naechstes.titel)}</div>`:''}</main>`;
 }
 async function kaderLaden(){try{const r=await api('/api/kader');S.kader=r.karten;S.ich_karte=r.ich}catch(e){S.kader=S.kader||[];toast(e.message)}zeichnen()}
+function seiteStatistik(){
+  const st=S.stat, pill=(n,an,attr)=>`<button class="pille ${an?'an':''}" ${attr}>${n}</button>`;
+  let h=`<header class="kopf"><h1>STATISTIK</h1></header><div class="filter">${pill('Katalonia 1',S.steam==='1','data-steam="1"')}${pill('Katalonia 2',S.steam==='2','data-steam="2"')}</div><main>`;
+  if(!st) return h+'<div class="panel leer">Wird geladen …</div></main>';
+  if(!st.anzahl) return h+'<div class="panel leer">Noch keine Spiele gespeichert.</div></main>';
+  const komma=v=>String(v).replace('.',',');
+  if(st.ich){const i=st.ich;h+=`<section class="panel"><div class="ueber">DEINE SAISON · ${esc(i.name)}</div><div class="werte" style="grid-template-columns:repeat(4,1fr)">
+    ${[['Spiele',i.spiele],['Tore',i.tore],['Vorlagen',i.vorlagen],['Ø Punkte',komma(i.schnitt)]].map(([n,v])=>`<div style="padding:10px 4px"><b>${v}</b><span>${n}</span></div>`).join('')}</div>
+    <div class="klein">Bilanz: ${i.bilanz[0]} Siege · ${i.bilanz[1]} Unentschieden · ${i.bilanz[2]} Niederlagen</div></section>`}
+  else h+=`<section class="panel"><div class="ueber">DEINE SAISON</div><div class="klein" style="font-size:14px">Für dich gibt es in diesem Team noch keine Spiele.</div></section>`;
+  const arten={tore:'Tore',vorlagen:'Vorlagen',schnitt:'Ø Punkte'};
+  const l=st.bestenliste[S.sart];
+  h+=`<section class="panel"><div class="ueber">BESTENLISTE</div><div class="zeile">${Object.entries(arten).map(([k,n])=>`<button class="pille ${S.sart===k?'an':''}" data-sart="${k}" style="flex:1;padding:0 6px">${n}</button>`).join('')}</div>
+    ${l.length?l.map((e,i)=>`<div style="display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:10px;background:${e.ich?'#1F2A50':'transparent'}">
+      <span style="width:22px;font-family:Oswald,sans-serif;font-size:16px;color:${i===0?'var(--gold)':'var(--grau)'}">${i+1}</span>
+      <span style="flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.name)}</span><span class="klein">${esc(e.pos)}</span>
+      <span style="min-width:40px;text-align:right;font-family:Oswald,sans-serif;font-size:17px;color:var(--gold)">${komma(e.wert)}</span></div>`).join(''):'<div class="klein">Noch keine Einträge.</div>'}
+    ${S.sart==='schnitt'?`<div class="klein">Ab ${st.mind} Spielen.</div>`:''}</section>`;
+  const artName={leagueMatch:'Liga',playoffMatch:'Playoffs',friendlyMatch:'Freundschaft'};
+  h+=`<section class="panel"><div class="ueber">LETZTE SPIELE</div>${st.spiele.map(g=>`<div style="display:flex;align-items:center;gap:10px;font-size:14px">
+    <span style="width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-family:Oswald,sans-serif;font-size:13px;color:#0B1226;background:${g.e==='S'?'var(--gruen)':g.e==='U'?'var(--gold)':'var(--rot)'}">${g.e}</span>
+    <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g.gegner)}<span class="klein"> · ${artName[g.art]||''} · ${new Date(g.zeit*1000).toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'})}</span></span>
+    <span style="font-family:Oswald,sans-serif;font-size:16px">${esc(g.stand)}</span></div>`).join('')}</section>`;
+  return h+'</main>';
+}
+async function statLaden(){try{S.stat=await api('/api/statistik?team='+S.steam)}catch(e){toast(e.message)}zeichnen()}
 function seiteSpieltage(){
   const alle=S.termine.filter(t=>S.filter==='Alle'||(S.filter==='Katalonia 1'?t.team==='1':t.team==='2'));
   const liste=alle.filter(t=>!t.vorbei), alt=alle.filter(t=>t.vorbei);
@@ -234,7 +260,7 @@ function zeichnen(){
     <a class="discord" href="/login"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M20 4.5A17 17 0 0 0 15.8 3l-.5 1a15 15 0 0 0-6.6 0l-.5-1A17 17 0 0 0 4 4.5 18 18 0 0 0 1 16.6 17 17 0 0 0 6.2 19l1.1-1.6a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 12.2 0l.4.3-1.8.9L17.8 19a17 17 0 0 0 5.2-2.4A18 18 0 0 0 20 4.5zM8.5 14.2c-1 0-1.9-1-1.9-2.1S7.4 10 8.5 10s1.9 1 1.9 2.1-.8 2.1-1.9 2.1zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1z"/></svg>Mit Discord anmelden</a></div>`;
     return;
   }
-  const seiten={Home:seiteHome,Spieltage:seiteSpieltage,Profil:seiteProfil,Kader:()=>S.karte?seiteKarte():seiteKader()};
+  const seiten={Home:seiteHome,Spieltage:seiteSpieltage,Profil:seiteProfil,Kader:()=>S.karte?seiteKarte():seiteKader(),Statistik:seiteStatistik};
   app.innerHTML=(seiten[S.tab]||(()=>seiteBald(S.tab)))()+nav();
 }
 async function termineLaden(){try{S.termine=(await api('/api/termine')).termine}catch(e){toast(e.message)}zeichnen()}
@@ -244,9 +270,11 @@ app.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b||S.laedt)return;
   const d=b.dataset;
   try{
-    if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Kader')kaderLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
+    if(d.tab){S.tab=d.tab;S.waehlt=null;S.karte=null;window.scrollTo(0,0);zeichnen();if(d.tab==='Kader')kaderLaden();else if(d.tab==='Statistik')statLaden();else if(d.tab!=='Profil')termineLaden();else{await pushStatus();zeichnen()}return}
     if(d.filter){S.filter=d.filter;zeichnen();return}
     if(d.kpos){S.kpos=d.kpos;zeichnen();return}
+    if(d.steam){S.steam=d.steam;S.stat=null;zeichnen();statLaden();return}
+    if(d.sart){S.sart=d.sart;zeichnen();return}
     if(d.karte){S.tab='Kader';S.karte=d.karte;S.gedreht=false;window.scrollTo(0,0);zeichnen();return}
     if(d.drehen){S.gedreht=!S.gedreht;b.classList.toggle('gedreht',S.gedreht);const t=b.nextElementSibling;if(t)t.textContent='Karte antippen für '+(S.gedreht?'das Bild':'alle Werte');return}
     if(d.zurueck){S.karte=null;zeichnen();return}

@@ -420,6 +420,41 @@ self.addEventListener('notificationclick', e => {
         return web.Response(body=daten, content_type="image/jpeg",
                             headers={"Cache-Control": "private, max-age=604800"})
 
+    # ---------- Statistik ----------
+    async def api_statistik(self, request):
+        m = self.angemeldet(request)
+        if not m:
+            raise web.HTTPUnauthorized()
+        import ea_statistik
+        import wochenwertung as ww
+        team = "FC Katalonia 2" if request.query.get("team") == "2" else "FC Katalonia"
+        alle = [x for x in await self.kader.wertung.alle_spiele(m.guild) if x.get("team", "FC Katalonia") == team]
+        details = ea_statistik.spielerwerte(alle)
+        punkte = ww.spielerwerte(alle)
+        psns = await self.meine_psn(m) | {m.display_name.lower(), m.name.lower()}
+        ich_name = next((n for n in details if n.lower() in psns), None)
+
+        def eintrag(name, wert):
+            return {"name": name, "pos": punkte[name]["hauptpos"], "wert": wert, "ich": name == ich_name}
+
+        mind = 5   # für Ø Punkte mindestens so viele Spiele
+        liste = {
+            "tore": sorted((eintrag(n, d["tore"]) for n, d in details.items() if d["tore"]), key=lambda e: -e["wert"])[:10],
+            "vorlagen": sorted((eintrag(n, d["vorlagen"]) for n, d in details.items() if d["vorlagen"]), key=lambda e: -e["wert"])[:10],
+            "schnitt": sorted((eintrag(n, round(p["schnitt"], 1)) for n, p in punkte.items() if p["spiele"] >= mind),
+                              key=lambda e: -e["wert"])[:10],
+        }
+        ich = None
+        if ich_name:
+            d, p = details[ich_name], punkte[ich_name]
+            ich = {"name": ich_name, "spiele": d["spiele"], "tore": d["tore"], "vorlagen": d["vorlagen"],
+                   "schnitt": round(p["schnitt"], 1), "bilanz": [d["S"], d["U"], d["N"]]}
+        spiele = sorted(alle, key=lambda x: -x["zeit"])[:8]
+        return web.json_response({
+            "team": team, "anzahl": len(alle), "ich": ich, "bestenliste": liste, "mind": mind,
+            "spiele": [{"e": x["ergebnis"], "gegner": x.get("gegner", "?"), "stand": f"{x['tore']}:{x['gegentore']}",
+                        "zeit": x["zeit"], "art": x.get("art", "")} for x in spiele]})
+
     # ---------- Push ----------
     def push_bereit(self):
         if self.push is None or not self.push.bereit.is_set():
@@ -491,6 +526,7 @@ self.addEventListener('notificationclick', e => {
             web.post("/api/termine/{tid}/austragen", self.api_austragen),
             web.post("/api/termine/{tid}/loeschen", self.api_termin_loeschen),
             web.get("/api/kader", self.api_kader),
+            web.get("/api/statistik", self.api_statistik),
             web.get("/api/karte/{tid}.jpg", self.api_karte_bild),
             web.get("/api/push", self.api_push),
             web.post("/api/push/abo", self.api_push_abo),
