@@ -328,6 +328,7 @@ app.addEventListener('click',async e=>{
   try{const i=await api('/api/ich');S.ich=i.angemeldet?i:null}catch(e){}
   if(S.ich){await termineLaden();pushStatus();kaderLaden();durchLaden()}else zeichnen();
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.ich){termineLaden();durchLaden()}});
+  setInterval(()=>{if(!document.hidden&&S.ich&&S.tab==='Home'&&!S.laedt)durchLaden()},15000);
 })();
 </script>
 </body>

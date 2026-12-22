@@ -237,8 +237,23 @@ def richte_push_ein(bot, hub, push, termin_datum, heute_berlin):
         if not erinnerungen.is_running():
             erinnerungen.start()
 
+    def ist_durchsage_channel(ch):
+        return any(w in getattr(ch, "name", "").lower() for w in DURCHSAGE_WOERTER)
+
+    @bot.listen("on_raw_message_delete")
+    async def durchsage_geloescht(ereignis):
+        if ist_durchsage_channel(bot.get_channel(ereignis.channel_id)):
+            hub.durchsagen_cache = (0, [])
+
+    @bot.listen("on_raw_message_edit")
+    async def durchsage_geaendert(ereignis):
+        if ist_durchsage_channel(bot.get_channel(ereignis.channel_id)):
+            hub.durchsagen_cache = (0, [])
+
     @bot.listen("on_message")
     async def push_bei_nachricht(n):
+        if n.guild is not None and ist_durchsage_channel(n.channel):
+            hub.durchsagen_cache = (0, [])     # App zeigt die neue Durchsage sofort
         if not push.bereit.is_set() or n.guild is None:
             return
         try:
