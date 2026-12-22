@@ -291,6 +291,58 @@ def richte_karten_ein(bot):
             gestartet = True
             sonntags_aktualisieren.start()
 
+    @bot.command(name="karten-check", aliases=["kartencheck", "karten_check"])
+    async def karten_check(ctx):
+        """!karten-check – zeigt, welche Karte zu welchem Discord-Account gehört (nur Manager)."""
+        if not ist_manager(ctx.author):
+            await ctx.send("❌ Das dürfen nur Manager.")
+            return
+        forum = karten_forum(ctx.guild)
+        if forum is None:
+            await ctx.send("❌ Kein Karten-Forum gefunden.")
+            return
+        async with ctx.typing():
+            # PSN -> Discord aus den Anmelde-Berichten in #verwaltung
+            psn_zu_id = {}
+            verwaltung = discord.utils.find(lambda c: c.name.endswith("verwaltung"), ctx.guild.text_channels)
+            if verwaltung:
+                async for n in verwaltung.history(limit=1000):
+                    for e in n.embeds:
+                        felder = {f.name: f.value for f in e.fields}
+                        t = re.search(r"<@!?(\d+)>", felder.get("Discord", ""))
+                        if t and felder.get("PSN-Name"):
+                            psn_zu_id.setdefault(felder["PSN-Name"].strip().lower(), int(t[1]))
+            namen = {}
+            for m in ctx.guild.members:
+                for n in {m.display_name.lower(), m.name.lower()}:
+                    namen.setdefault(n, m.id)
+            fest, auto, fehlt = [], [], []
+            for thread, start, psn, _foto, _lvl in await karten.alle_karten(forum):
+                did = discord_id_aus(start.content)
+                m = ctx.guild.get_member(did) if did else None
+                if m:
+                    fest.append(f"**{thread.name}** → {m.mention}")
+                    continue
+                gefunden = psn_zu_id.get(psn.lower()) or namen.get(psn.lower()) or namen.get(thread.name.lower())
+                m = ctx.guild.get_member(gefunden) if gefunden else None
+                if m:
+                    auto.append(f"**{thread.name}** → {m.mention} (erkannt)")
+                else:
+                    fehlt.append(f"**{thread.name}** · PSN `{psn}`")
+
+        def block(titel, zeilen):
+            text = "\n".join(zeilen) or "–"
+            return titel, text if len(text) <= 1024 else text[:1000] + "\n…"
+
+        embed = discord.Embed(title="🎴 Karten-Check", color=discord.Color.gold(),
+                              description="Damit die App jedem seine Karte zeigt. Verknüpfen: "
+                                          "`/karte spieler:<PSN> position:<Pos> discord:@Spieler` (ohne Bild).")
+        for titel, text in (block(f"❌ Nicht zugeordnet ({len(fehlt)})", fehlt),
+                            block(f"🟡 Automatisch erkannt ({len(auto)}) – besser fest verknüpfen", auto),
+                            block(f"✅ Fest verknüpft ({len(fest)})", fest)):
+            embed.add_field(name=titel, value=text, inline=False)
+        await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
     @bot.command(name="karten")
     async def karten_befehl(ctx):
         """!karten – alle Karten im Forum sofort aktualisieren (nur Manager)."""
