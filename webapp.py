@@ -678,7 +678,24 @@ self.addEventListener('notificationclick', e => {
 
     # ---------- Start ----------
     def router(self):
-        app = web.Application()
+        @web.middleware
+        async def fehler_zeigen(request, handler):
+            try:
+                return await handler(request)
+            except web.HTTPException:
+                raise
+            except discord.HTTPException as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[Hub] Discord-Fehler bei {request.method} {request.path}: {e.status} {e.text}")
+                return web.Response(status=502, text=f"Discord hat abgelehnt ({e.status}): {e.text}"[:300])
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[Hub] Fehler bei {request.method} {request.path}: {type(e).__name__}: {e}")
+                return web.Response(status=500, text=f"Fehler: {type(e).__name__}: {e}"[:300])
+
+        app = web.Application(middlewares=[fehler_zeigen])
         app.add_routes([
             web.get("/", self.startseite),
             web.get("/manifest.json", self.manifest),
