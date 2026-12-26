@@ -51,13 +51,34 @@ def lies_teilnehmer(nachricht):
     """Liest die Teilnehmer aus dem ersten Feld des Embeds: Liste von {id, name, pos}."""
     if not nachricht.embeds or not nachricht.embeds[0].fields:
         return []
+    felder = nachricht.embeds[0].fields
+    # erstes Feld + Fortsetzungsfelder (bei vielen Anmeldungen, Discord erlaubt nur 1024 Zeichen je Feld)
+    text = "\n".join([felder[0].value or ""] + [f.value or "" for f in felder[1:] if f.name.startswith(FORTSETZUNG)])
     teilnehmer = []
-    for zeile in (nachricht.embeds[0].fields[0].value or "").splitlines():
+    for zeile in text.splitlines():
         t = EINTRAG_MUSTER.match(zeile.strip())
         if t:
             uid = t["lid"] or t["mid"]
             teilnehmer.append({"id": int(uid) if uid else None, "name": t["lname"] or t["bname"], "pos": t["pos"]})
     return teilnehmer
+
+
+FORTSETZUNG = "↳ Fortsetzung"
+
+
+def teilnehmer_felder(embed, titel, teilnehmer, leer):
+    """Hängt die Teilnehmerliste an – bei Bedarf auf mehrere Felder verteilt (max. 1024 Zeichen je Feld)."""
+    if not teilnehmer:
+        embed.add_field(name=titel, value=leer, inline=False)
+        return
+    stueck, laenge, erstes = [], 0, True
+    for zeile in teilnehmer_text(teilnehmer).splitlines():
+        if stueck and laenge + len(zeile) + 1 > 1000:
+            embed.add_field(name=titel if erstes else FORTSETZUNG, value="\n".join(stueck), inline=False)
+            stueck, laenge, erstes = [], 0, False
+        stueck.append(zeile)
+        laenge += len(zeile) + 1
+    embed.add_field(name=titel if erstes else FORTSETZUNG, value="\n".join(stueck), inline=False)
 
 
 def teilnehmer_text(teilnehmer):
@@ -185,7 +206,7 @@ def termin_embed(info_text, teilnehmer, absagen=(), startelf=None):
         description=f"ℹ️ **Termin:** {info_text}\n\nKlicke unten auf **Teilnehmen**, um dich einzutragen!",
         color=discord.Color.blue()
     )
-    embed.add_field(name="Aufstellung:", value=teilnehmer_text(teilnehmer) or "*Noch keine Anmeldungen*", inline=False)
+    teilnehmer_felder(embed, "Aufstellung:", teilnehmer, "*Noch keine Anmeldungen*")
     if absagen:
         embed.add_field(name=ABSAGE_FELD, value=absagen_text(absagen)[:1024], inline=False)
     if startelf and startelf[1]:
@@ -244,7 +265,7 @@ def internmatch_embed(teilnehmer):
         description="Männer, wir splitten heute! Tragt euch ein und gebt eure Position an.\nDer Bot teilt danach automatisch fair auf.",
         color=discord.Color.orange()
     )
-    embed.add_field(name="Aktuelle Anmeldungen:", value=teilnehmer_text(teilnehmer) or "*Noch keine Spieler eingetragen*", inline=False)
+    teilnehmer_felder(embed, "Aktuelle Anmeldungen:", teilnehmer, "*Noch keine Spieler eingetragen*")
     return embed
 
 
